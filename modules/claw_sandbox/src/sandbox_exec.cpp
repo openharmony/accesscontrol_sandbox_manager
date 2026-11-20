@@ -40,9 +40,6 @@ int SandboxExec::ParseArguments(int argc, char *argv[])
             helpRequested_ = true;
             return SANDBOX_SUCCESS;
         }
-        if (strcmp(argv[i], "-d") == 0) {
-            deleteRequested_ = true;
-        }
     }
 
     int ret = ParseConfigArg(argc, argv);
@@ -60,7 +57,6 @@ int SandboxExec::ParseArguments(int argc, char *argv[])
         return SANDBOX_ERR_BAD_PARAMETERS;
     }
 
-    // --cmd is required for sandbox execution, but delete mode only needs config.name.
     return SANDBOX_SUCCESS;
 }
 
@@ -121,7 +117,7 @@ int SandboxExec::ParseCmdArg(int argc, char *argv[])
             break;  // --cmd consumes all remaining args, stop parsing
         }
     }
-    if (!cmdParsed_ && !deleteRequested_) {
+    if (!cmdParsed_) {
         std::cerr << "Error: Missing required argument: --cmd" << std::endl;
         SANDBOX_LOGE("Missing required argument: --cmd");
         return SANDBOX_ERR_BAD_PARAMETERS;
@@ -180,10 +176,6 @@ int SandboxExec::Run()
         SANDBOX_LOGE("Failed to initialize SandboxManager, ret=%{public}d", initRet);
         return initRet;
     }
-    if (deleteRequested_) {
-        return manager.DeleteSandboxDir();
-    }
-
     SANDBOX_LOGD("Starting sandbox execution...");
 
     // Execute() runs the 15-step sandbox workflow, with the final step ExecuteCommand()
@@ -199,13 +191,11 @@ void SandboxExec::PrintUsage()
 {
     printf("Usage:\n");
     printf("  claw_sandbox --config <jsonstr> --cmd <argv>...\n");
-    printf("  claw_sandbox -d --config <jsonstr>\n");
     printf("\n");
     printf("Options:\n");
     printf("  --config <jsonstr>   JSON configuration string\n");
     printf("  --cmd <argv>...      Command argv array; must be the last claw_sandbox option\n");
     printf("                        All remaining arguments are treated as command argv\n");
-    printf("  -d                   Delete sandbox directory named in config.name\n");
     printf("  --help, -h           Show this help message\n");
     printf("\n");
     printf("Example:\n");
@@ -215,10 +205,6 @@ void SandboxExec::PrintUsage()
            "\"challenge\":\"challenge_value\",\"bundleName\":\"com.example.bundle\","
            "\"cliName\":\"ohos-timer\",\"subCliName\":\"\"}' "
            " --cmd ls -la /tmp\n");
-    printf("  claw_sandbox -d --config '{\"callerTokenId\":1234,"
-           "\"uid\":20020026,\"gid\":20020026,\"callerPid\":1234,"
-           "\"challenge\":\"c\",\"appIdentifier\":\"20020026\",\"bundleName\":\"com.example.app\","
-           "\"cliName\":\"cli\",\"subCliName\":\"sub\",\"name\":\"abcdef0123456789\"}'\n");
 }
 
 } // namespace SANDBOX

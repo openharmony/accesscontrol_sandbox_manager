@@ -350,17 +350,17 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig004, TestSize.Level0)
         "bundleName": "bundle",
         "cliName": "cli",
         "subCliName": "sub",
-        "name": "abcdef0123456789"
+        "name": "cli_1700000000_123456"
     })";
     SandboxConfig config;
     int ret = CmdParser::ParseConfig(json, config);
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_EQ("abcdef0123456789", config.name);
+    EXPECT_EQ("cli_1700000000_123456", config.name);
 }
 
 /**
  * @tc.name: ParseConfig005
- * @tc.desc: ParseConfig with invalid name (non-hex characters)
+ * @tc.desc: ParseConfig with a name carrying a character the service refuses
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -376,7 +376,7 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig005, TestSize.Level0)
         "bundleName": "bundle",
         "cliName": "cli",
         "subCliName": "sub",
-        "name": "hello-world!"
+        "name": "no time/random"
     })";
     SandboxConfig config;
     int ret = CmdParser::ParseConfig(json, config);
@@ -698,6 +698,13 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig018, TestSize.Level0)
         EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID,
             CmdParser::ParseConfig(BuildConfigJsonWithValue(field.key, field.value), config));
     }
+
+    // 256 parses fine; it is mkdir that refuses it with ENAMETOOLONG.
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS,
+        CmdParser::ParseConfig(BuildConfigJsonWithValue("bundleName",
+            "\"" + std::string(256, 'b') + "\""), config));
+    EXPECT_EQ(256U, config.bundleName.size());
 }
 
 /**
@@ -720,6 +727,13 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig019, TestSize.Level0)
         EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID,
             CmdParser::ParseConfig(BuildConfigJsonWithValue(field.key, field.value), config));
     }
+
+    // 256 parses fine; it is mkdir that refuses it with ENAMETOOLONG.
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS,
+        CmdParser::ParseConfig(BuildConfigJsonWithValue("bundleName",
+            "\"" + std::string(256, 'b') + "\""), config));
+    EXPECT_EQ(256U, config.bundleName.size());
 }
 
 /**
@@ -744,6 +758,13 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig020, TestSize.Level0)
         EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID,
             CmdParser::ParseConfig(BuildConfigJsonWithValue(field.key, field.value), config));
     }
+
+    // 256 parses fine; it is mkdir that refuses it with ENAMETOOLONG.
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS,
+        CmdParser::ParseConfig(BuildConfigJsonWithValue("bundleName",
+            "\"" + std::string(256, 'b') + "\""), config));
+    EXPECT_EQ(256U, config.bundleName.size());
 }
 
 /**
@@ -782,6 +803,13 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig022, TestSize.Level0)
         EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID,
             CmdParser::ParseConfig(BuildConfigJsonWithValue(field.key, field.value), config));
     }
+
+    // 256 parses fine; it is mkdir that refuses it with ENAMETOOLONG.
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS,
+        CmdParser::ParseConfig(BuildConfigJsonWithValue("bundleName",
+            "\"" + std::string(256, 'b') + "\""), config));
+    EXPECT_EQ(256U, config.bundleName.size());
 }
 
 /**
@@ -2626,6 +2654,116 @@ HWTEST_F(ClawSandboxCmdParserTest, ParseConfig079, TestSize.Level0)
 }
 
 #endif // CONFIG_SHELL_SANDBOX
+
+// These limit tests are kept after the gated block on purpose: a size counter
+// that merges a following #ifdef ... #endif block into the case that precedes
+// it would count the whole block as part of that case.
+/**
+ * @tc.name: ParseConfig084
+ * @tc.desc: memoryLimit and pidLimit accept "max" and positive decimal values
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxCmdParserTest, ParseConfig084, TestSize.Level0)
+{
+    const std::string policy = R"({"memoryLimit":"max","pidLimit":"64"})";
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS, CmdParser::ParseConfig(
+        AddConfigJsonField(BuildConfigJsonWithoutField(""), "policy", ToJsonString(policy)), config));
+    EXPECT_EQ("max", config.memoryLimit);
+    EXPECT_EQ("64", config.pidLimit);
+}
+
+/**
+ * @tc.name: ParseConfig085
+ * @tc.desc: Both limit fields are optional and default to "max"
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxCmdParserTest, ParseConfig085, TestSize.Level0)
+{
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_SUCCESS, CmdParser::ParseConfig(BuildConfigJsonWithoutField(""), config));
+    EXPECT_EQ(CGROUP_LIMIT_MAX, config.memoryLimit);
+    EXPECT_EQ(CGROUP_LIMIT_MAX, config.pidLimit);
+}
+
+/**
+ * @tc.name: ParseConfig086
+ * @tc.desc: A limit must be "max" or a positive decimal; anything else is rejected
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxCmdParserTest, ParseConfig086, TestSize.Level0)
+{
+    const std::string invalidValues[] = {"\"\"", "\"0\"", "\"00\"", "\"-1\"", "\"+1\"", "\"1k\"",
+        "\" 1\"", "\"MAX\"", "123"};
+    for (const auto &value : invalidValues) {
+        const std::string memoryPolicy = R"({"memoryLimit":)" + value + "}";
+        SandboxConfig memoryConfig;
+        EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, CmdParser::ParseConfig(
+            AddConfigJsonField(BuildConfigJsonWithoutField(""), "policy", ToJsonString(memoryPolicy)),
+            memoryConfig));
+        const std::string pidPolicy = R"({"pidLimit":)" + value + "}";
+        SandboxConfig pidConfig;
+        EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, CmdParser::ParseConfig(
+            AddConfigJsonField(BuildConfigJsonWithoutField(""), "policy", ToJsonString(pidPolicy)),
+            pidConfig));
+    }
+}
+
+/**
+ * @tc.name: ParseConfig087
+ * @tc.desc: Limit length bounds and uint64 overflow are enforced
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxCmdParserTest, ParseConfig087, TestSize.Level0)
+{
+    // The parser's per-field length caps.
+    constexpr size_t MEMORY_LIMIT_MAX_LEN = 32;
+    constexpr size_t PID_LIMIT_MAX_LEN = 16;
+    auto parsePolicy = [](const std::string &policy, SandboxConfig &config) {
+        return CmdParser::ParseConfig(
+            AddConfigJsonField(BuildConfigJsonWithoutField(""), "policy", ToJsonString(policy)), config);
+    };
+    // Built from plain strings: a raw string with an unmatched brace makes
+    // brace-matching line counters run past the function.
+    auto limitPolicy = [](const char *field, const std::string &value) {
+        return std::string("{\"") + field + "\":\"" + value + "\"}";
+    };
+    SandboxConfig config;
+    EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, parsePolicy(
+        limitPolicy("memoryLimit", std::string(MEMORY_LIMIT_MAX_LEN + 1, '1')), config));
+    // The cap is the long end of the range but still overflows uint64.
+    EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, parsePolicy(
+        limitPolicy("memoryLimit", std::string(MEMORY_LIMIT_MAX_LEN, '1')), config));
+    EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, parsePolicy(
+        limitPolicy("pidLimit", std::string(PID_LIMIT_MAX_LEN + 1, '1')), config));
+    EXPECT_EQ(SANDBOX_SUCCESS, parsePolicy(
+        limitPolicy("pidLimit", std::string(PID_LIMIT_MAX_LEN, '1')), config));
+}
+
+/**
+ * @tc.name: ParseConfig088
+ * @tc.desc: bundleName must be a single path component; empty stays legal
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxCmdParserTest, ParseConfig088, TestSize.Level0)
+{
+    const std::string invalidNames[] = {"../escape", "a/b", ".", ".."};
+    for (const auto &name : invalidNames) {
+        SandboxConfig config;
+        EXPECT_EQ(SANDBOX_ERR_CONFIG_INVALID, CmdParser::ParseConfig(
+            BuildConfigJsonWithValue("bundleName", ToJsonString(name)), config));
+    }
+    // Empty stays legal: only the limited-resource path requires a bundle.
+    SandboxConfig emptyConfig;
+    EXPECT_EQ(SANDBOX_SUCCESS, CmdParser::ParseConfig(
+        BuildConfigJsonWithValue("bundleName", ToJsonString("")), emptyConfig));
+    EXPECT_TRUE(emptyConfig.bundleName.empty());
+}
 
 } // namespace SANDBOX
 } // namespace AccessControl

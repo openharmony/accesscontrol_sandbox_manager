@@ -15,9 +15,16 @@
 
 #include "sandbox_utils.h"
 
+#include <algorithm>
+#include <cctype>
+
 #include <charconv>
 #include <climits>
 #include <cstdlib>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #include "parameters.h"
 
@@ -156,6 +163,42 @@ std::string DecodeOctalEscapes(const std::string &raw)
         pos += OCTAL_DIGITS_PER_ESCAPE + 1;
     }
     return result;
+}
+
+bool IsValidSessionName(const std::string &name)
+{
+    if (name.empty() || name.size() > SESSION_NAME_MAX_LENGTH) {
+        return false;
+    }
+    // Any spelling the caller likes, as long as every character is safe in a
+    // directory name: no '/', '.', or anything else the shell could expand.
+    return std::all_of(name.begin(), name.end(), [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '_' || c == '-';
+    });
+}
+
+bool IsDirectoryEntry(int dirFd, const struct dirent *entry)
+{
+    if (entry == nullptr) {
+        return false;
+    }
+    struct stat st;
+    return fstatat(dirFd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool IsFdSameFileAsPath(int fd, const std::string &path)
+{
+    struct stat byFd;
+    struct stat byPath;
+    if (fstat(fd, &byFd) != 0 || byFd.st_nlink == 0) {
+        return false;
+    }
+    // lstat: a symlink standing where the file was opened with O_NOFOLLOW is not
+    // the same file, and following it here would say it is.
+    if (lstat(path.c_str(), &byPath) != 0) {
+        return false;
+    }
+    return byFd.st_dev == byPath.st_dev && byFd.st_ino == byPath.st_ino;
 }
 
 } // namespace SANDBOX

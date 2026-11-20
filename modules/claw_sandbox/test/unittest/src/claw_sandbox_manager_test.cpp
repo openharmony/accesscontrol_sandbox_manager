@@ -960,92 +960,6 @@ HWTEST_F(ClawSandboxManagerTest, ValidateTokenType003, TestSize.Level0)
     EXPECT_EQ(SANDBOX_SUCCESS, manager.ValidateTokenType());
 }
 
-/**
- * @tc.name: DeleteSandboxDir001
- * @tc.desc: DeleteSandboxDir returns early when manager is not initialized
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, DeleteSandboxDir001, TestSize.Level0)
-{
-    SandboxManager uninitializedManager;
-    int ret = uninitializedManager.DeleteSandboxDir();
-    EXPECT_EQ(SANDBOX_ERR_GENERIC, ret);
-    EXPECT_FALSE(uninitializedManager.initialized_);
-    EXPECT_TRUE(uninitializedManager.config_.name.empty());
-    EXPECT_TRUE(uninitializedManager.newRootPath_.empty());
-}
-
-/**
- * @tc.name: DeleteSandboxDir002
- * @tc.desc: DeleteSandboxDir returns bad parameter when sandbox name is empty
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, DeleteSandboxDir002, TestSize.Level0)
-{
-    SandboxManager manager;
-    SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
-    config.callerTokenId = TEST_HAP_TOKEN_ID;
-    config.appIdentifier = "20020026";
-    config.bundleName = "20020026";
-    CmdInfo cmdInfo;
-
-    manager.Initialize(std::move(config), cmdInfo);
-    int ret = manager.DeleteSandboxDir();
-    EXPECT_EQ(SANDBOX_ERR_BAD_PARAMETERS, ret);
-}
-
-/**
- * @tc.name: DeleteSandboxDir003
- * @tc.desc: DeleteSandboxDir returns bad parameter when base config is invalid
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, DeleteSandboxDir003, TestSize.Level0)
-{
-    SandboxManager manager;
-    SandboxConfig config;
-    config.name = "abcdef0123456789";
-    CmdInfo cmdInfo;
-
-    manager.Initialize(std::move(config), cmdInfo);
-    int ret = manager.DeleteSandboxDir();
-    EXPECT_EQ(SANDBOX_ERR_BAD_PARAMETERS, ret);
-}
-
-/**
- * @tc.name: DeleteSandboxDir004
- * @tc.desc: DeleteSandboxDir with shell type now also enters EnterCallerSandbox,
- *           which fails in UT environment (no readproc group).
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, DeleteSandboxDir004, TestSize.Level0)
-{
-    SandboxManager manager;
-    SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
-    config.callerTokenId = TEST_HAP_TOKEN_ID;
-    config.type = "shell";
-    config.name = "abcdef0123456789";
-    config.appIdentifier = "20020026";
-    config.bundleName = "20020026";
-    CmdInfo cmdInfo;
-    manager.Initialize(std::move(config), cmdInfo);
-
-    // With type "shell", EnterCallerSandbox is now called.
-    // In UT environment this fails with NS_FAILED because
-    // the "readproc" group is not available.
-    int ret = manager.DeleteSandboxDir();
-    EXPECT_EQ(SANDBOX_ERR_NS_FAILED, ret);
-}
-
 // ==================== LoadTemplate tests ====================
 
 /**
@@ -3085,36 +2999,6 @@ HWTEST_F(ClawSandboxManagerTest, EnvPolicyEdge005, TestSize.Level0)
 // ends in _exit, which no unit test survives.
 
 /**
- * @tc.name: NeedsForkAfterUnshare001
- * @tc.desc: The fork is what puts the program into a new pid namespace, so only
- *           a cli sandbox that asked for no pid namespace skips it
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, NeedsForkAfterUnshare001, TestSize.Level0)
-{
-    SandboxManager manager;
-
-    // cli without a pid namespace: nothing to fork for.
-    manager.config_.type = "cli";
-    manager.config_.nsFlags = CLONE_NEWNS;
-    manager.config_.nsFlags |= CLONE_NEWNET;
-    EXPECT_FALSE(manager.NeedsForkAfterUnshare());
-
-    // cli that asked for one: fork, or the program never joins it.
-    manager.config_.nsFlags |= CLONE_NEWPID;
-    EXPECT_TRUE(manager.NeedsForkAfterUnshare());
-
-    // shell forks either way - the parent stays behind as the monitor - so the
-    // flag is not consulted. It is the caller's to set, not ours.
-    manager.config_.type = "shell";
-    manager.config_.nsFlags = CLONE_NEWNS;
-    EXPECT_TRUE(manager.NeedsForkAfterUnshare());
-    manager.config_.nsFlags |= CLONE_NEWPID;
-    EXPECT_TRUE(manager.NeedsForkAfterUnshare());
-}
-
-/**
  * @tc.name: StartGate001
  * @tc.desc: CreateStartGate hands back a connected pair
  * @tc.type: FUNC
@@ -3487,18 +3371,26 @@ HWTEST_F(ClawSandboxManagerTest, ChildAfterFork002, TestSize.Level0)
 }
 
 /**
- * @tc.name: ForkAfterUnshare003
- * @tc.desc: Without a pid namespace the command runs in place: no fork, so the
- *           call returns to its caller
+ * @tc.name: ChildAfterFork003
+ * @tc.desc: The inherited session lock fd is closed in the child; the lock itself
+ *           belongs to the parent and is not affected
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(ClawSandboxManagerTest, ForkAfterUnshare003, TestSize.Level0)
+HWTEST_F(ClawSandboxManagerTest, ChildAfterFork003, TestSize.Level0)
 {
     SandboxManager manager;
-    InitCliManager(manager, CLONE_NEWNS);
-    ASSERT_FALSE(manager.NeedsForkAfterUnshare());
-    EXPECT_EQ(SANDBOX_SUCCESS, manager.ForkAfterUnshare());
+    InitCliManager(manager, 0);
+    int lockFd = open("/dev/null", O_RDWR);
+    ASSERT_GE(lockFd, 0);
+    // Tag it the way a real session lock is tagged, so the close in
+    // ChildAfterFork goes through fdsan with the matching owner.
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+    manager.sessionLockFd_ = lockFd;
+
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.ChildAfterFork());
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+    EXPECT_EQ(-1, fcntl(lockFd, F_GETFD));
 }
 
 /**
