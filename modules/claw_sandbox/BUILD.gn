@@ -22,6 +22,7 @@ if(!defined(ohos_lite)) {
       "src/sandbox_manager.cpp",
       "src/sandbox_exec.cpp",
       "src/sandbox_mount.cpp",
+      "src/sandbox_resources.cpp",
       "src/sandbox_config_parser.cpp",
       "src/sandbox_utils.cpp",
     ]
@@ -131,6 +132,15 @@ if(!defined(ohos_lite)) {
     }
 
     install_enable = true
+    part_name = "sandbox_manager"
+    subsystem_name = "accesscontrol"
+  }
+
+  ohos_prebuilt_etc("claw_sandbox_init_cfg") {
+    # Creates both cli_sandbox roots at boot as root:root 0700, so the sandbox code
+    # only ever builds directories below them.
+    relative_install_dir = "init"
+    source = "etc/claw_sandbox.cfg"
     part_name = "sandbox_manager"
     subsystem_name = "accesscontrol"
   }

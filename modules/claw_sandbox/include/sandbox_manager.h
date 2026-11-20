@@ -29,6 +29,7 @@
 #include "sandbox_cmd_parser.h"
 #include "sandbox_device_ioctl.h"
 #include "sandbox_error.h"
+#include "sandbox_resources.h"
 
 namespace OHOS {
 namespace AccessControl {
@@ -39,6 +40,9 @@ namespace SANDBOX {
 // DEC ioctl code in sandbox_manager.cpp; the ioctl vocabulary itself lives in
 // sandbox_device_ioctl.h.
 constexpr int UID_BASE = 200000;
+
+// Where per-session sandbox roots and their liveness locks live.
+constexpr const char *SANDBOX_BASE_DIR = "/mnt/sandbox/claw";
 
 // Low 32-bit mask for extracting AccessTokenID from AccessTokenIDEx.
 constexpr uint64_t TOKEN_ID_LOWMASK = 0xFFFFFFFF;
@@ -67,12 +71,6 @@ public:
      *         error code on failure (e.g. SANDBOX_ERR_NS_FAILED, SANDBOX_ERR_MOUNT_FAILED, etc.)
      */
     int Execute();
-
-    /**
-     * @brief Recursively delete the sandbox directory tree named by config.name
-     * @return SANDBOX_SUCCESS on success, error code on failure
-     */
-    int DeleteSandboxDir();
 
 private:
     // Template configuration items (defined before use)
@@ -155,11 +153,23 @@ private:
     int GenerateTokenId();
     int EnterCallerSandbox();
     /*
-     * Build and validate the whole plan before CreateNewRoot touches disk;
+     * Build and validate the whole plan before any session root touches disk;
      * execution is one ordered pass over it after MountNewRoot.
      */
     int PrepareMountPlan();
-    int CreateNewRoot();
+    /*
+     * Name first, root second: PrepareSandboxName validates an explicit id
+     * before anything touches disk; a missing one is drawn in CreateSessionRoot,
+     * under the sweep-then-lock protocol described in sandbox_mount.cpp.
+     */
+    int PrepareSandboxName();
+    int CreateSessionRoot();
+    /*
+     * Join the cgroups before the fork (memberships are inherited) and before
+     * the namespaces and mount work, so that cost counts against the limits;
+     * pivot_root later hides cgroupfs. An unapplied limit fails the launch.
+     */
+    int ApplyResourceCgroup();
     int UnshareNamespaces();
     int MountNewRoot();
     // Debug dump of the plan, kept out of the execution path.
@@ -181,14 +191,6 @@ private:
     int PreDecDenyPaths();
 #endif
     int ForkAfterUnshare();
-    /*
-     * Whether the fork happens at all. It is what puts the sandboxed program
-     * into a new pid namespace - unshare(CLONE_NEWPID) leaves the caller in the
-     * old one and only its children join the new one - so without that flag a
-     * cli sandbox has nothing to fork for and execs in place. A shell sandbox
-     * always forks: the parent stays behind as its monitor.
-     */
-    bool NeedsForkAfterUnshare() const;
     // The two sides of ForkAfterUnshare. ParentAfterFork never returns; the code
     // it would leave with is ParentAfterForkExitCode's, which is where the work
     // actually happens and the only half a test can reach.
@@ -261,12 +263,20 @@ private:
 
     // Helper methods
     // Where system, app and policy mounts are attached: the sandbox root
-    // created by CreateNewRoot, which is also the pivot_root target.
+    // created by CreateSessionRoot, which is also the pivot_root target.
     const std::string &GetMountRootPath() const;
     int MountDir(const std::string &source, const std::string &target,
                  const std::vector<std::string> &mountFlags);
     int CreateDir(const std::string &path);
     void Cleanup();
+    // Delete a sandbox root and everything under it; only paths inside the
+    // sandbox base directory are accepted.
+    int RemoveSandboxDirTree(const std::string &sandboxPath);
+    bool IsOwnedSandboxRoot(const std::string &path);
+    // Delete a session's root tree and then its lock: the lock only goes once the
+    // tree is gone, so a pair that could not be removed stays sweepable. A tree
+    // that is already gone counts as removed. Empty lockPath skips the lock.
+    int RemoveSessionPair(const std::string &rootPath, const std::string &lockPath);
     int LoadJsonConfig(const std::string &jsonPath);
 
     // Mount plan helpers (sandbox_mount.cpp).
@@ -357,9 +367,55 @@ public:
     int BuildSeccompFilter(struct sock_fprog &prog);
     int InstallCustomSeccompFilter();
 
-    // CreateNewRoot sub-helpers
-    int CreateSandboxWithName(const std::string &name);
-    int CreateSandboxAutoName();
+    // CreateSessionRoot sub-helpers
+    // Open <name>.lock and take the session's write lock into sessionLockFd_.
+    // The same lock covers the create-time check and the steady state, so the
+    // name has one owner from before mkdir until the process exits.
+    // lockFileExisted says whether the file predates this launch, which makes a
+    // leftover root safe to reclaim. A lock that cannot be taken fails the
+    // launch: every root this manager creates is tracked by a lock.
+    int AcquireSessionLock(const std::string &name, bool &lockFileExisted);
+    // Reclaim a root left by a dead session. On false the lock stays paired
+    // with the surviving root (an old lock is kept, one this launch created is
+    // dropped) and reason says why it was kept.
+    bool ReclaimStaleSessionRoot(const std::string &name, const std::string &sandboxPath,
+                                 const std::string &lockPath, bool lockFileExisted,
+                                 const char *&reason);
+    // Outcome of resolving a root that already exists under a locked name.
+    enum class StaleRootAction {
+        RECLAIMED,  // the old root is gone; the launch may use the name
+        RETRY,      // live leftover; only a generated name draws another
+        FAIL        // explicit name: report SANDBOX_ERR_PATH_EXISTS
+    };
+    // Resolve an existing root for a name whose write lock this launch holds.
+    StaleRootAction HandleExistingSessionRoot(const std::string &name, const std::string &sandboxPath,
+                                              const std::string &lockPath, bool lockFileExisted,
+                                              bool explicitName);
+    // mkdir the root; the session lock taken by AcquireSessionLock is kept for
+    // the whole session. On failure the lock is dropped together with the
+    // failed root.
+    int EstablishSessionRoot(const std::string &name, const std::string &sandboxPath,
+                             const std::string &lockPath);
+    // Remove session cgroups whose root is already gone, then roots whose lock
+    // nobody holds (each with its cgroup). Runs before this launch takes a
+    // name, so it never has to exclude a session of its own.
+    void SweepStaleSessions();
+    // Remove a dead session's root and lock while probeFd keeps the name taken.
+    // True when the session was removed.
+    bool RetireDeadSession(const std::string &subPath, const std::string &lockPath, int &probeFd);
+    // Lock file that goes with a sandbox name. Cleanup removes it together with
+    // the root it protects; the session's own fd is only released on exit.
+    std::string GetSessionLockPath(const std::string &name);
+    // Remove the per-session cgroups recorded by ApplyResourceCgroup in both
+    // hierarchies. A member cannot remove its own cgroup, so the manager moves
+    // back to the hierarchy root first; empty parents are left to RemoveOrphans.
+    void RemoveSessionCgroup();
+    // Remove the cgroup leaf of one session. <user>/<bundle> is required: a
+    // sandbox root is only visible in this launch's own mount view, so it can
+    // only judge sessions of its own bundle. Returns false when a live process
+    // still keeps that cgroup non-empty.
+    bool RemoveStaleSessionCgroupAt(const std::string &userId, const std::string &bundleName,
+                                    const std::string &name);
 
     /**
      * @brief Convert string mount flag array to unsigned long bitmask
@@ -391,7 +447,7 @@ public:
     CmdInfo cmdInfo_;
     TemplateConfig templateConfig_;
     // Sandbox root: every bind attaches under it and pivot_root enters it.
-    // Set by CreateNewRoot; after a successful pivot it is "/".
+    // Set by CreateSessionRoot; after a successful pivot it is "/".
     std::string newRootPath_;
     // Built and validated by PrepareMountPlan; consumed by ExecuteMountPlan.
     std::vector<MountOp> mountPlan_;
@@ -418,6 +474,20 @@ public:
     // sandbox that NeedsStartGate() says needs none.
     int startGateReadFd_ = -1;
     int startGateWriteFd_ = -1;
+    /*
+     * Liveness lock on <name>.lock, not O_CLOEXEC and never closed while live:
+     * the kernel drops the record lock when the holder exits. No RAII wrapper -
+     * every close goes through SANDBOX_FDSAN_CLOSE and is followed by setting
+     * this to -1, because a stale value here would close an unrelated
+     * descriptor. -1 only between a failed reclaim and the end of that launch.
+     */
+    int sessionLockFd_ = -1;
+    // Cgroup placement state (hierarchy roots and recorded session paths),
+    // exposed so the unit tests can point the roots at temporary directories.
+    SandboxResources resources_;
+    // Session roots and their locks. Also overridable by the unit tests, which
+    // must not touch real sessions.
+    std::string sandboxBaseDir_ = SANDBOX_BASE_DIR;
     bool initialized_ = false;
     bool pivotRootDone_ = false;
 #ifdef CONFIG_SHELL_SANDBOX

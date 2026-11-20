@@ -20,6 +20,9 @@
 #include <string>
 #include <string_view>
 
+// Only a pointer is passed, so <dirent.h> stays out of every includer.
+struct dirent;
+
 namespace OHOS {
 namespace AccessControl {
 namespace SANDBOX {
@@ -44,6 +47,25 @@ bool IsCanonicalAbsolutePath(const std::string &path);
 // carrying one byte, the form /proc/self/mountinfo uses for space, tab,
 // newline and backslash. A malformed sequence is kept verbatim.
 std::string DecodeOctalEscapes(const std::string &raw);
+
+// Longest session name, and the bound the config parser applies to "name".
+constexpr size_t SESSION_NAME_MAX_LENGTH = 64;
+
+// Whether name is usable as a session id: non-empty, at most
+// SESSION_NAME_MAX_LENGTH characters, all of them alphanumeric, '_' or '-'. Any
+// other character is refused so the name stays a directory name that cannot
+// leave the base or collide with the .lock suffix.
+bool IsValidSessionName(const std::string &name);
+
+// Whether a readdir entry is a real directory. cgroupfs mixes sub-cgroups with
+// pseudo-files, and d_type may be DT_UNKNOWN, so this cannot be a d_type compare.
+bool IsDirectoryEntry(int dirFd, const struct dirent *entry);
+
+// Whether fd still refers to the file linked at path, without following a
+// symlink: a link where the file was opened with O_NOFOLLOW is a different file.
+// Useful after open(): a peer may have replaced or unlinked the path, and acting
+// on the old inode would be invisible to everyone else.
+bool IsFdSameFileAsPath(int fd, const std::string &path);
 
 bool IsPcMode(bool defaultValue);
 

@@ -18,9 +18,29 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <sys/types.h>
+
 namespace OHOS {
 namespace AccessControl {
 namespace SANDBOX {
+
+// Caller identity shared by the session and resource placement tests.
+constexpr uint32_t TEST_UID = 20020026;
+constexpr pid_t TEST_APP_CALLER_PID = 4242;
+
+// A directory this test can actually create in, or "" when there is none.
+std::string MakeTempRoot(const std::string &tag);
+
+inline std::string ReadTextFile(const std::string &path)
+{
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
 class ClawSandboxMountTest : public testing::Test {
 public:
     static void SetUpTestCase();

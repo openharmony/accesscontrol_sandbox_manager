@@ -112,19 +112,20 @@ constexpr double DOUBLE_SAFE_MAX = 9007199254740992.0;
 // Maximum value for uint32 (2^32 - 1)
 constexpr double UINT32_MAX_VALUE = 4294967295.0;
 
-// Maximum length for hex sandbox name
-constexpr size_t MAX_NAME_LENGTH = 64;
-
 // Maximum length constraints for config string fields
 constexpr size_t MAX_CLI_NAME_LENGTH = 256;
 constexpr size_t MAX_SUB_CLI_NAME_LENGTH = 256;
 constexpr size_t MAX_CHALLENGE_LENGTH = 40960;
 constexpr size_t MAX_APP_IDENTIFIER_LENGTH = 64;
 constexpr size_t MAX_SUBJECT_ID_LENGTH = 4096;
+// Kept at 256 as before. A value above NAME_MAX (255) still reaches mkdir and
+// fails with ENAMETOOLONG, which MakeCgroupDir calls out by name.
 constexpr size_t MAX_BUNDLE_NAME_LENGTH = 256;
 constexpr size_t MAX_WORKDIR_LENGTH = 1024;
 constexpr size_t MAX_ENV_LENGTH = 10240;
 constexpr size_t MAX_TYPE_LENGTH = 10;
+constexpr size_t MAX_MEMORY_LIMIT_LENGTH = 32;
+constexpr size_t MAX_PID_LIMIT_LENGTH = 16;
 
 // Maximum constraints for nsFlags array
 constexpr size_t MAX_NS_FLAGS_COUNT = 10;
@@ -353,6 +354,31 @@ static int ParseOptionalStringFieldWithMaxLen(cJSON *root, const char *key,
     return SANDBOX_SUCCESS;
 }
 
+// Helper: parse an optional cgroup limit: "max" or a non-zero decimal value.
+static int ParseLimitField(cJSON *root, const char *key, std::string &out, size_t maxLen)
+{
+    cJSON *item = cJSON_GetObjectItem(root, key);
+    if (item == nullptr) {
+        return SANDBOX_SUCCESS;
+    }
+    if (!cJSON_IsString(item) || item->valuestring == nullptr) {
+        std::cerr << "Error: Config field '" << key << "' must be a string" << std::endl;
+        SANDBOX_LOGE("Config field '%{public}s' must be a string", key);
+        return SANDBOX_ERR_CONFIG_INVALID;
+    }
+    const std::string value = item->valuestring;
+    uint64_t parsed = 0;
+    if (value.size() > maxLen || value.empty() ||
+        (value != CGROUP_LIMIT_MAX && (!ParseDecimalU64(value, parsed) || parsed == 0))) {
+        std::cerr << "Error: Config field '" << key <<
+            "' must be \"max\" or a positive decimal value" << std::endl;
+        SANDBOX_LOGE("Config field '%{public}s' has an invalid limit value", key);
+        return SANDBOX_ERR_CONFIG_INVALID;
+    }
+    out = value;
+    return SANDBOX_SUCCESS;
+}
+
 // Helper: parse type field (max length MAX_TYPE_LENGTH)
 static int ParseTypeField(cJSON *root, std::string &out)
 {
@@ -364,7 +390,7 @@ static int ParseTypeField(cJSON *root, std::string &out)
     return ParseStringFieldWithMaxLen(root, "type", out, MAX_TYPE_LENGTH);
 }
 
-// Helper: parse optional hex name field (max 64 chars)
+// Helper: parse the optional name field, or empty
 static int ParseNameField(cJSON *root, std::string &out)
 {
     cJSON *item = cJSON_GetObjectItem(root, "name");
@@ -376,20 +402,34 @@ static int ParseNameField(cJSON *root, std::string &out)
         SANDBOX_LOGE("Config field 'name' must be a string");
         return SANDBOX_ERR_CONFIG_INVALID;
     }
-    std::string nameVal = item->valuestring;
-    if (nameVal.length() > MAX_NAME_LENGTH) {
-        std::cerr << "Error: Config field 'name' exceeds max length (" << MAX_NAME_LENGTH << ")" << std::endl;
-        SANDBOX_LOGE("Config field 'name' exceeds max length (%{public}zu)", MAX_NAME_LENGTH);
+    // Same rule the service applies: alphanumeric, '_' or '-', within
+    // SESSION_NAME_MAX_LENGTH. Empty means "generate one later".
+    const std::string nameVal = item->valuestring;
+    if (!nameVal.empty() && !IsValidSessionName(nameVal)) {
+        std::cerr << "Error: Config field 'name' may only contain alphanumerics, '_' or '-'" << std::endl;
+        SANDBOX_LOGE("Config field 'name' has a character the service does not allow");
         return SANDBOX_ERR_CONFIG_INVALID;
     }
-    for (char c : nameVal) {
-        if (!std::isxdigit(static_cast<unsigned char>(c))) {
-            std::cerr << "Error: Config field 'name' must be a hex string" << std::endl;
-            SANDBOX_LOGE("Config field 'name' must be a hex string");
-            return SANDBOX_ERR_CONFIG_INVALID;
-        }
-    }
     out = nameVal;
+    return SANDBOX_SUCCESS;
+}
+
+/*
+ * bundleName is used as a cgroup path component. Refuse separators and dot
+ * entries so it cannot escape the user's directory; empty stays legal because
+ * only the limited-resource path requires it.
+ */
+static int ParseBundleNameField(cJSON *root, std::string &out)
+{
+    int ret = ParseStringFieldWithMaxLen(root, "bundleName", out, MAX_BUNDLE_NAME_LENGTH);
+    if (ret != SANDBOX_SUCCESS) {
+        return ret;
+    }
+    if (!out.empty() && (out == "." || out == ".." || out.find('/') != std::string::npos)) {
+        std::cerr << "Error: Invalid bundleName: " << out << std::endl;
+        SANDBOX_LOGE("Invalid bundleName: %{public}s", out.c_str());
+        return SANDBOX_ERR_CONFIG_INVALID;
+    }
     return SANDBOX_SUCCESS;
 }
 
@@ -529,7 +569,7 @@ static int ParsePolicyMounts(cJSON *policy, SandboxConfig::Policy &out)
     return SANDBOX_SUCCESS;
 }
 
-static int ParsePolicyField(cJSON *root, SandboxConfig::Policy &out)
+static int ParsePolicyField(cJSON *root, SandboxConfig &config)
 {
     cJSON *item = nullptr;
     cJSON *parsedPolicy = nullptr;
@@ -540,13 +580,21 @@ static int ParsePolicyField(cJSON *root, SandboxConfig::Policy &out)
     if (item == nullptr) {
         return SANDBOX_SUCCESS;
     }
-    ret = ParsePolicyMounts(item, out);
+    ret = ParseLimitField(item, "memoryLimit", config.memoryLimit, MAX_MEMORY_LIMIT_LENGTH);
+    if (ret != SANDBOX_SUCCESS) {
+        return CleanupParsedObjectAndReturn(parsedPolicy, ret);
+    }
+    ret = ParseLimitField(item, "pidLimit", config.pidLimit, MAX_PID_LIMIT_LENGTH);
+    if (ret != SANDBOX_SUCCESS) {
+        return CleanupParsedObjectAndReturn(parsedPolicy, ret);
+    }
+    ret = ParsePolicyMounts(item, config.policy);
     if (ret != SANDBOX_SUCCESS) {
         SANDBOX_LOGE("Parse policy mounts failed, ret=%{public}d", ret);
         return CleanupParsedObjectAndReturn(parsedPolicy, ret);
     }
 #ifdef CONFIG_SHELL_SANDBOX
-    ret = CmdParser::ParseOperationControlRuleGroups(item, out.addOperationControlRuleGroups,
+    ret = CmdParser::ParseOperationControlRuleGroups(item, config.policy.addOperationControlRuleGroups,
         SANDBOX_POLICY_PARSE_STARTUP);
     if (ret != SANDBOX_SUCCESS) {
         SANDBOX_LOGE("Parse AddOperationControlRuleGroups failed, ret=%{public}d", ret);
@@ -645,9 +693,7 @@ int CmdParser::ParseConfig(const std::string &jsonStr, SandboxConfig &config)
             config.appIdentifierU64 = appIdentifierU64;
             return SANDBOX_SUCCESS;
         },
-        [&]() -> int {
-            return ParseStringFieldWithMaxLen(root, "bundleName", config.bundleName, MAX_BUNDLE_NAME_LENGTH);
-        },
+        [&]() -> int { return ParseBundleNameField(root, config.bundleName); },
         [&]() -> int {
             int ret = ParseTypeField(root, config.type);
             if (ret != SANDBOX_SUCCESS) {
@@ -682,7 +728,7 @@ int CmdParser::ParseConfig(const std::string &jsonStr, SandboxConfig &config)
                                                       MAX_SUBJECT_ID_LENGTH);
         },
         [&]() -> int { return ParseEnvField(root, config.env); },
-        [&]() -> int { return ParsePolicyField(root, config.policy); },
+        [&]() -> int { return ParsePolicyField(root, config); },
         [&]() -> int { return ParseNsFlagsField(root, config.nsFlags); },
     };
 

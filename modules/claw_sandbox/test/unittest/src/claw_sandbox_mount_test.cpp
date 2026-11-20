@@ -14,11 +14,15 @@
  */
 
 #include "claw_sandbox_mount_test.h"
+#include "lifecycle_mock_state.h"
 #include "sandbox_error.h"
+#include "sandbox_utils.h"
 #include "sandbox_test_privileged.h"
 #include "sandbox_mock_state.h"
 #include <sys/mount.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -56,16 +60,17 @@ static constexpr uint64_t TEST_TOKEN_ID_HIGH_BIT = (static_cast<uint64_t>(1) << 
 
 static constexpr uint64_t TEST_HAP_TOKEN_ID = TEST_TOKEN_ID_HIGH_BIT | 0x200D000D;
 
-/*
- * A directory this test can actually create in.
- *
- * Probed rather than assumed: /tmp is not writable in every environment this
- * suite runs in, and a hard coded path turns an environment problem into a
- * confusing assertion failure somewhere else.
- */
-static std::string MakeTempRoot(const std::string &tag)
+static constexpr pid_t TEST_CALLER_PID = 1000;
+// A byte splits into two hex digits.
+static constexpr int HEX_NIBBLE_SHIFT = 4;
+static constexpr unsigned char HEX_LOW_NIBBLE_MASK = 0x0F;
+
+// A directory this test can actually create in. Probed rather than assumed: /tmp
+// is not writable everywhere this suite runs.
+std::string MakeTempRoot(const std::string &tag)
 {
-    const char *candidates[] = {getenv("TMPDIR"), "/data/local/tmp", "/data", "/tmp", "."};
+    const char *tmpDir = getenv("TMPDIR");
+    const char *candidates[] = {tmpDir, "/data/local/tmp", "/data", "/tmp", "."};
     for (const char *dir : candidates) {
         if (dir == nullptr || dir[0] == '\0') {
             continue;
@@ -83,12 +88,36 @@ static std::string MakeTempRoot(const std::string &tag)
 // SandboxDirGuard helper (needed for file/directory based tests)
 class SandboxDirGuard {
 public:
+    static bool Exists(const std::string &path)
+    {
+        std::error_code ec;
+        return std::filesystem::exists(path, ec);
+    }
+
+    static std::string HexEncode(const std::string &text)
+    {
+        static const char digits[] = "0123456789abcdef";
+        std::string out;
+        for (unsigned char c : text) {
+            out.push_back(digits[c >> HEX_NIBBLE_SHIFT]);
+            out.push_back(digits[c & HEX_LOW_NIBBLE_MASK]);
+        }
+        return out;
+    }
+
     explicit SandboxDirGuard(const std::string &suffix)
+        : SandboxDirGuard(suffix, "/mnt/sandbox/claw_ut_" +
+            std::to_string(getpid()) + "_" + suffix)
+    {}
+
+    // Guards that have to see each other's roots (the sweep tests) share a base.
+    SandboxDirGuard(const std::string &suffix, const std::string &baseDir)
         : sandboxDir_("/mnt/sandbox"),
-          baseDir_(sandboxDir_ + "/claw"),
-          rootPath_(baseDir_ + "/claw_sandbox_ut_" + std::to_string(getpid()) + "_" + suffix),
+          baseDir_(baseDir),
+          // The name doubles as a session id; any safe directory name works here.
+          rootPath_(baseDir + "/" + HexEncode("cf" + std::to_string(getpid()) + "_" + suffix)),
           sandboxDirExisted_(Exists(sandboxDir_)),
-          baseDirExisted_(Exists(baseDir_))
+          baseDirExisted_(Exists(baseDir))
     {}
 
     ~SandboxDirGuard()
@@ -101,6 +130,20 @@ public:
     const std::string &RootPath() const
     {
         return rootPath_;
+    }
+
+    const std::string &BaseDir() const
+    {
+        return baseDir_;
+    }
+
+    // Point the manager at this guard's base instead of the real one, and keep
+    // the sweep out of the real cgroup hierarchies.
+    void Bind(SandboxManager &manager) const
+    {
+        manager.sandboxBaseDir_ = baseDir_;
+        manager.resources_.memcgRoot_ = baseDir_ + "/memcg";
+        manager.resources_.pidsRoot_ = baseDir_ + "/pids";
     }
 
     std::string Name() const
@@ -118,12 +161,6 @@ public:
         return Exists("/mnt");
     }
 
-    static bool Exists(const std::string &path)
-    {
-        std::error_code ec;
-        return std::filesystem::exists(path, ec);
-    }
-
 private:
     bool IsUnderBase() const
     {
@@ -138,6 +175,8 @@ private:
         }
         std::error_code ec;
         std::filesystem::remove_all(rootPath_, ec);
+        // The session lock that goes with the root.
+        std::filesystem::remove(rootPath_ + ".lock", ec);
     }
 
     static void RemoveCreatedEmptyDir(const std::string &path, bool existedBefore)
@@ -281,103 +320,308 @@ HWTEST_F(ClawSandboxMountTest, CreateDir001, TestSize.Level0)
 }
 
 /**
- * @tc.name: CreateSandboxWithName001
- * @tc.desc: CreateSandboxWithName creates requested sandbox directory
+ * @tc.name: PrepareSandboxName001
+ * @tc.desc: PrepareSandboxName accepts an empty name and any alnum/underscore/dash
+ *           name, and rejects the rest
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(ClawSandboxMountTest, CreateSandboxWithName001, TestSize.Level0)
+HWTEST_F(ClawSandboxMountTest, PrepareSandboxName001, TestSize.Level0)
+{
+    SandboxManager manager;
+    for (const char *bad : {"cli/evil", "cli.evil", "cli evil", "..", "cli\tevil",
+                            "cli$evil", "cli+evil"}) {
+        manager.config_.name = bad;
+        EXPECT_EQ(SANDBOX_ERR_BAD_PARAMETERS, manager.PrepareSandboxName()) << bad;
+    }
+
+    for (const char *good : {"plainlabel", "cli_1700000000_123456", "a-b_c_1_2",
+                             "auto1234_1793512800123_456789"}) {
+        manager.config_.name = good;
+        EXPECT_EQ(SANDBOX_SUCCESS, manager.PrepareSandboxName()) << good;
+    }
+
+    manager.config_.name.clear();
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.PrepareSandboxName());
+
+    // Exactly at, then one past, the 64-character limit on the whole name.
+    manager.config_.name = std::string(SESSION_NAME_MAX_LENGTH - 4, 'a') + "_1_2";
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.PrepareSandboxName());
+    manager.config_.name += "2";
+    EXPECT_EQ(SANDBOX_ERR_BAD_PARAMETERS, manager.PrepareSandboxName());
+}
+
+/**
+ * @tc.name: CreateSessionRoot001
+ * @tc.desc: CreateSessionRoot creates the requested root and its session lock
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot001, TestSize.Level0)
 {
     SandboxDirGuard guard("create_with_name");
     ASSERT_TRUE(guard.MountRootExists());
 
     SandboxManager manager;
-    int ret = manager.CreateSandboxWithName(guard.Name());
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    int ret = manager.CreateSessionRoot();
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
     EXPECT_EQ(guard.Name(), manager.config_.name);
     EXPECT_EQ(guard.RootPath(), manager.newRootPath_);
     EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
 }
 
 /**
- * @tc.name: CreateSandboxAutoName001
- * @tc.desc: CreateSandboxAutoName creates a sandbox directory with generated name
+ * @tc.name: CreateSessionRoot002
+ * @tc.desc: A root that already exists fails the launch and drops its new lock
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(ClawSandboxMountTest, CreateSandboxAutoName001, TestSize.Level0)
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot002, TestSize.Level0)
+{
+    SandboxDirGuard guard("session_dir_exists");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    int ret = manager.CreateSessionRoot();
+    EXPECT_EQ(SANDBOX_ERR_PATH_EXISTS, ret);
+    // The pre-existing root stays; only the lock this launch took is removed.
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_FALSE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+}
+
+/**
+ * @tc.name: CreateSessionRoot003
+ * @tc.desc: An empty name makes CreateSessionRoot generate one
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot003, TestSize.Level0)
 {
     SandboxDirGuard guard("create_auto_direct");
     ASSERT_TRUE(guard.MountRootExists());
 
     SandboxManager manager;
-    int ret = manager.CreateSandboxAutoName();
+    guard.Bind(manager);
+    int ret = manager.CreateSessionRoot();
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
     ASSERT_FALSE(manager.config_.name.empty());
     guard.TrackCreatedRoot(manager.newRootPath_);
-    EXPECT_EQ("/mnt/sandbox/claw/" + manager.config_.name, manager.newRootPath_);
-    EXPECT_EQ(16U, manager.config_.name.length());
+    EXPECT_EQ(guard.BaseDir() + "/" + manager.config_.name, manager.newRootPath_);
+    // <label>_<time>_<random>: a generated name is marked with the auto prefix.
+    EXPECT_EQ(0U, manager.config_.name.rfind("auto", 0));
+    EXPECT_TRUE(IsValidSessionName(manager.config_.name));
     EXPECT_TRUE(SandboxDirGuard::Exists(manager.newRootPath_));
 }
 
 /**
- * @tc.name: CreateNewRoot001
- * @tc.desc: CreateNewRoot with empty name calls CreateSandboxAutoName
+ * @tc.name: CreateSessionRoot004
+ * @tc.desc: Initialize with an empty name then create the session root
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(ClawSandboxMountTest, CreateNewRoot001, TestSize.Level0)
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot004, TestSize.Level0)
 {
     SandboxDirGuard guard("create_auto_name");
     ASSERT_TRUE(guard.MountRootExists());
 
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
+    guard.Bind(manager);
 
-    int ret = manager.CreateNewRoot();
-    if (ret == SANDBOX_SUCCESS) {
-        guard.TrackCreatedRoot(manager.newRootPath_);
-        EXPECT_TRUE(SandboxDirGuard::Exists(manager.newRootPath_));
-    }
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.PrepareSandboxName());
+    int ret = manager.CreateSessionRoot();
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
+    guard.TrackCreatedRoot(manager.newRootPath_);
+    EXPECT_TRUE(SandboxDirGuard::Exists(manager.newRootPath_));
 }
 
 /**
- * @tc.name: CreateNewRoot002
- * @tc.desc: CreateNewRoot with explicit name calls CreateSandboxWithName
+ * @tc.name: CreateSessionRoot005
+ * @tc.desc: An explicit session id is reused as the root name
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(ClawSandboxMountTest, CreateNewRoot002, TestSize.Level0)
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot005, TestSize.Level0)
 {
     SandboxDirGuard guard("create_new_root");
     ASSERT_TRUE(guard.MountRootExists());
 
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
-    config.name = guard.Name();
+    // PrepareSandboxName accepts only <label>_<time>_<random>; the guard's hex
+    // name has no separators and would be rejected.
+    const std::string explicitName = "app_1700000000000_123456";
+    config.name = explicitName;
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
+    guard.Bind(manager);
 
-    int ret = manager.CreateNewRoot();
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.PrepareSandboxName());
+    int ret = manager.CreateSessionRoot();
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_EQ(guard.RootPath(), manager.newRootPath_);
-    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
-    // The sandbox root is the view root itself: CreateNewRoot stages nothing
-    // inside it.
-    EXPECT_EQ(guard.RootPath(), manager.GetMountRootPath());
+    guard.TrackCreatedRoot(manager.newRootPath_);
+    EXPECT_EQ(guard.BaseDir() + "/" + explicitName, manager.newRootPath_);
+    EXPECT_TRUE(SandboxDirGuard::Exists(manager.newRootPath_));
+    // The sandbox root is the view root itself: creation stages nothing inside.
+    EXPECT_EQ(manager.newRootPath_, manager.GetMountRootPath());
     std::error_code ec;
-    EXPECT_TRUE(std::filesystem::is_empty(guard.RootPath(), ec));
+    EXPECT_TRUE(std::filesystem::is_empty(manager.newRootPath_, ec));
+}
+
+/**
+ * @tc.name: CreateSessionRoot006
+ * @tc.desc: A session id whose lock another process holds is refused
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot006, TestSize.Level0)
+{
+    SandboxDirGuard guard("session_locked");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    const std::string lockPath = guard.RootPath() + ".lock";
+
+    // Child-side statuses of the lock-holder helper, and its lock file mode.
+    constexpr int LOCK_FAILED = 2;
+    constexpr int IO_FAILED = 3;
+    constexpr mode_t LOCK_FILE_MODE = 0644;
+    int ready[2] = {-1, -1};
+    int release[2] = {-1, -1};
+    ASSERT_EQ(0, pipe(ready));
+    ASSERT_EQ(0, pipe(release));
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        close(ready[0]);
+        close(release[1]);
+        int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, LOCK_FILE_MODE);
+        struct flock lock = {};
+        // A live session holds the name exclusively, like AcquireSessionLock.
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        if (fd < 0 || fcntl(fd, F_SETLK, &lock) != 0) {
+            _exit(LOCK_FAILED);
+        }
+        char byte = 0;
+        if (write(ready[1], &byte, 1) != 1 || read(release[0], &byte, 1) != 1) {
+            _exit(IO_FAILED);
+        }
+        _exit(0);
+    }
+    close(ready[1]);
+    close(release[0]);
+    char byte = 0;
+    ASSERT_EQ(1, read(ready[0], &byte, 1));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    // Same-name launch is refused while the lock is held elsewhere.
+    EXPECT_EQ(SANDBOX_ERR_SESSION_ALREADY_ACTIVE, manager.CreateSessionRoot());
+    // The refusal must not remove a lock file it does not own.
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+
+    ASSERT_EQ(1, write(release[1], &byte, 1));
+    int status = 0;
+    EXPECT_EQ(pid, waitpid(pid, &status, 0));
+    EXPECT_TRUE(WIFEXITED(status));
+    close(ready[0]);
+    close(release[1]);
+}
+
+/**
+ * @tc.name: CreateSessionRoot007
+ * @tc.desc: A symlink at the lock path is refused instead of followed
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot007, TestSize.Level0)
+{
+    SandboxDirGuard guard("session_lock_symlink");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    std::filesystem::create_symlink("/tmp", guard.RootPath() + ".lock", ec);
+    ASSERT_FALSE(ec);
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED, manager.CreateSessionRoot());
+    // The symlink is left alone: it is not this launch's file to remove.
+    EXPECT_TRUE(std::filesystem::is_symlink(guard.RootPath() + ".lock", ec));
+}
+
+/**
+ * @tc.name: SweepStaleSessions001
+ * @tc.desc: A root with a lock nobody holds is removed by the next launch
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions001, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweeping_root");
+    SandboxDirGuard staleGuard("stale_root", guard.BaseDir());
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(staleGuard.RootPath(), ec));
+    {
+        std::ofstream lock(staleGuard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    ASSERT_EQ(SANDBOX_SUCCESS, manager.CreateSessionRoot());
+    EXPECT_FALSE(SandboxDirGuard::Exists(staleGuard.RootPath()));
+    EXPECT_FALSE(SandboxDirGuard::Exists(staleGuard.RootPath() + ".lock"));
+}
+
+/**
+ * @tc.name: SweepStaleSessions002
+ * @tc.desc: A root without a lock and a lock without a root are both left alone
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions002, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweeping_root_2");
+    SandboxDirGuard noLockGuard("no_lock_root", guard.BaseDir());
+    SandboxDirGuard lockOnlyGuard("lock_only", guard.BaseDir());
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    ASSERT_TRUE(std::filesystem::create_directory(noLockGuard.RootPath(), ec));
+    {
+        std::ofstream lock(lockOnlyGuard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    ASSERT_EQ(SANDBOX_SUCCESS, manager.CreateSessionRoot());
+    EXPECT_TRUE(SandboxDirGuard::Exists(noLockGuard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockOnlyGuard.RootPath() + ".lock"));
 }
 
 /**
@@ -406,9 +650,9 @@ HWTEST_F(ClawSandboxMountTest, UnshareNamespaces002, TestSize.Level0)
 {
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     config.nsFlags = CLONE_NEWNS;
     CmdInfo cmdInfo;
@@ -429,9 +673,9 @@ HWTEST_F(ClawSandboxMountTest, MountNewRoot001, TestSize.Level0)
 {
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
@@ -451,9 +695,9 @@ HWTEST_F(ClawSandboxMountTest, MountProcFs001, TestSize.Level0)
 {
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     config.nsFlags = CLONE_NEWNS;
     CmdInfo cmdInfo;
@@ -473,9 +717,9 @@ HWTEST_F(ClawSandboxMountTest, MountProcFs002, TestSize.Level0)
 {
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     config.nsFlags = CLONE_NEWPID;
     CmdInfo cmdInfo;
@@ -495,9 +739,9 @@ HWTEST_F(ClawSandboxMountTest, MountDir001, TestSize.Level0)
 {
     SandboxManager manager;
     SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
+    config.uid = TEST_UID;
+    config.gid = TEST_UID;
+    config.callerPid = TEST_CALLER_PID;
     config.callerTokenId = TEST_HAP_TOKEN_ID;
     config.type = "cli";
     CmdInfo cmdInfo;
@@ -562,6 +806,7 @@ HWTEST_F(ClawSandboxMountTest, Cleanup003, TestSize.Level0)
     ASSERT_TRUE(guard.MountRootExists());
 
     SandboxManager manager;
+    guard.Bind(manager);
     manager.newRootPath_ = guard.RootPath();
 
     std::error_code ec;
@@ -572,6 +817,33 @@ HWTEST_F(ClawSandboxMountTest, Cleanup003, TestSize.Level0)
 
     EXPECT_FALSE(std::filesystem::exists(guard.RootPath(), ec));
     EXPECT_TRUE(manager.newRootPath_.empty());
+}
+
+/**
+ * @tc.name: Cleanup004
+ * @tc.desc: Cleanup removes the session lock together with the root it protects
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, Cleanup004, TestSize.Level0)
+{
+    SandboxDirGuard guard("cleanup_lock_pair");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    manager.newRootPath_ = guard.RootPath();
+    manager.Cleanup();
+
+    EXPECT_FALSE(std::filesystem::exists(guard.RootPath(), ec));
+    EXPECT_FALSE(std::filesystem::exists(guard.RootPath() + ".lock", ec));
 }
 
 /**
@@ -1705,6 +1977,911 @@ HWTEST_F(ClawSandboxMountTest, DumpMountPlanAllOrigins001, TestSize.Level0)
     unknown.target = "/x";
     manager.mountPlan_.push_back(unknown);
     manager.DumpMountPlan();
+}
+
+namespace {
+// Hold the session lock the way a live manager does, for the direct
+// RetireDeadSession cases; -1 when the file cannot be locked.
+int HoldSessionLockForTest(const std::string &lockPath)
+{
+    int fd = open(lockPath.c_str(), O_RDWR);
+    if (fd < 0) {
+        return -1;
+    }
+    struct flock lock = {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    if (fcntl(fd, F_SETLK, &lock) != 0) {
+        close(fd);
+        return -1;
+    }
+    // RetireDeadSession closes the probe with this tag.
+    SANDBOX_FDSAN_MARK(fd, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+    return fd;
+}
+} // namespace
+
+/**
+ * @tc.name: CreateSessionRoot008
+ * @tc.desc: A non-regular file at the lock path is refused before it is locked
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot008, TestSize.Level0)
+{
+    SandboxDirGuard guard("session_lock_fifo");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    ASSERT_EQ(0, mkfifo((guard.RootPath() + ".lock").c_str(), 0644));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED, manager.CreateSessionRoot());
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot001
+ * @tc.desc: A pre-existing lock plus a root proves the session is dead; the root
+ *           is removed and the lock stays with the name
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot001, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_success");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream payload(guard.RootPath() + "/payload");
+        ASSERT_TRUE(payload.is_open());
+    }
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    const char *reason = nullptr;
+    EXPECT_TRUE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        guard.RootPath() + ".lock", true, reason));
+    EXPECT_FALSE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot002
+ * @tc.desc: A session cgroup that still has members keeps its root, and the
+ *           adopted lock fd is given back
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot002, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_busy");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+    const std::string sessionCgroup = guard.BaseDir() + "/memcg/cli_sandbox/100/com.example/" +
+        guard.Name();
+    ASSERT_TRUE(std::filesystem::create_directories(sessionCgroup, ec));
+    {
+        std::ofstream marker(sessionCgroup + "/keep");
+        ASSERT_TRUE(marker.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    // The busy leaf is addressed by identity, so this launch has to carry the
+    // same user and bundle the test laid out under <memcg>/cli_sandbox.
+    manager.config_.currentUserId = "100";
+    manager.config_.bundleName = "com.example";
+    int lockFd = open((guard.RootPath() + ".lock").c_str(), O_RDWR);
+    ASSERT_GE(lockFd, 0);
+    // Same ownership tag a real session lock carries, so the reclaimed close
+    // matches what production does.
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+    manager.sessionLockFd_ = lockFd;
+    const char *reason = nullptr;
+    EXPECT_FALSE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        guard.RootPath() + ".lock", true, reason));
+    EXPECT_NE(std::string::npos, std::string(reason).find("still has members"));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+
+    std::filesystem::remove_all(guard.BaseDir() + "/memcg", ec);
+}
+
+/**
+ * @tc.name: HandleExistingSessionRoot001
+ * @tc.desc: A reclaimable root is reported as RECLAIMED
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, HandleExistingSessionRoot001, TestSize.Level0)
+{
+    SandboxDirGuard guard("handle_reclaimed");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    EXPECT_EQ(SandboxManager::StaleRootAction::RECLAIMED,
+        manager.HandleExistingSessionRoot(guard.Name(), guard.RootPath(),
+            guard.RootPath() + ".lock", true, true));
+    EXPECT_FALSE(SandboxDirGuard::Exists(guard.RootPath()));
+}
+
+/**
+ * @tc.name: HandleExistingSessionRoot002
+ * @tc.desc: An explicit name keeps its root and fails when the root cannot be
+ *           proven dead
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, HandleExistingSessionRoot002, TestSize.Level0)
+{
+    SandboxDirGuard guard("handle_fail");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    EXPECT_EQ(SandboxManager::StaleRootAction::FAIL,
+        manager.HandleExistingSessionRoot(guard.Name(), guard.RootPath(),
+            guard.RootPath() + ".lock", false, true));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+}
+
+/**
+ * @tc.name: HandleExistingSessionRoot003
+ * @tc.desc: A generated name moves on to another name when this one is in use
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, HandleExistingSessionRoot003, TestSize.Level0)
+{
+    SandboxDirGuard guard("handle_retry");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    EXPECT_EQ(SandboxManager::StaleRootAction::RETRY,
+        manager.HandleExistingSessionRoot(guard.Name(), guard.RootPath(),
+            guard.RootPath() + ".lock", false, false));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+}
+
+/**
+ * @tc.name: SweepStaleSessions003
+ * @tc.desc: A root whose lock is held by a live session is skipped
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions003, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweep_live_lock");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    const std::string lockPath = guard.RootPath() + ".lock";
+    constexpr mode_t LOCK_FILE_MODE = 0644;
+
+    int ready[2] = {-1, -1};
+    int release[2] = {-1, -1};
+    ASSERT_EQ(0, pipe(ready));
+    ASSERT_EQ(0, pipe(release));
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        close(ready[0]);
+        close(release[1]);
+        int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, LOCK_FILE_MODE);
+        struct flock lock = {};
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        if (fd < 0 || fcntl(fd, F_SETLK, &lock) != 0) {
+            _exit(2);
+        }
+        char byte = 0;
+        if (write(ready[1], &byte, 1) != 1 || read(release[0], &byte, 1) != 1) {
+            _exit(3);
+        }
+        _exit(0);
+    }
+    close(ready[1]);
+    close(release[0]);
+    char byte = 0;
+    ASSERT_EQ(1, read(ready[0], &byte, 1));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+
+    ASSERT_EQ(1, write(release[1], &byte, 1));
+    int status = 0;
+    EXPECT_EQ(pid, waitpid(pid, &status, 0));
+    EXPECT_TRUE(WIFEXITED(status));
+    close(ready[0]);
+    close(release[1]);
+}
+
+/**
+ * @tc.name: SweepStaleSessions004
+ * @tc.desc: A lock path that is a symlink cannot be probed and is assumed alive
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions004, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweep_symlink_lock");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    ASSERT_EQ(0, symlink("/tmp", (guard.RootPath() + ".lock").c_str()));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+}
+
+/**
+ * @tc.name: SweepStaleSessions006
+ * @tc.desc: A busy orphan cgroup makes the orphan pass report a failure
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions006, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweep_busy_orphan");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    const std::string orphanCgroup = guard.BaseDir() + "/memcg/cli_sandbox/100/com.orphan/abcdef";
+    ASSERT_TRUE(std::filesystem::create_directories(orphanCgroup, ec));
+    {
+        std::ofstream marker(orphanCgroup + "/keep");
+        ASSERT_TRUE(marker.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(std::filesystem::exists(orphanCgroup + "/keep", ec));
+
+    std::filesystem::remove_all(guard.BaseDir() + "/memcg", ec);
+}
+
+/**
+ * @tc.name: SweepStaleSessions007
+ * @tc.desc: A base directory that cannot be opened ends the sweep without
+ *           touching anything
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions007, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("sweep_base_file");
+    ASSERT_FALSE(root.empty());
+    const std::string baseFile = root + "/base_file";
+    {
+        std::ofstream file(baseFile);
+        ASSERT_TRUE(file.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sandboxBaseDir_ = baseFile;
+    manager.resources_.memcgRoot_ = root + "/memcg";
+    manager.resources_.pidsRoot_ = root + "/pids";
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(baseFile));
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: RetireDeadSession001
+ * @tc.desc: A root outside the owned base is refused, so the pair stays for a
+ *           later sweep
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RetireDeadSession001, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("retire_unowned");
+    ASSERT_FALSE(root.empty());
+    const std::string subPath = root + "/session_root";
+    const std::string lockPath = subPath + ".lock";
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(subPath, ec));
+    {
+        std::ofstream payload(subPath + "/payload");
+        ASSERT_TRUE(payload.is_open());
+    }
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sandboxBaseDir_ = root + "/base_elsewhere";
+    manager.resources_.memcgRoot_ = root + "/memcg";
+    manager.resources_.pidsRoot_ = root + "/pids";
+    int probeFd = HoldSessionLockForTest(lockPath);
+    ASSERT_GE(probeFd, 0);
+    EXPECT_FALSE(manager.RetireDeadSession(subPath, lockPath, probeFd));
+    EXPECT_TRUE(SandboxDirGuard::Exists(subPath));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: RemoveSandboxDirTree001
+ * @tc.desc: Refusals come before any deletion, and a symlink under an owned root
+ *           is unlinked with the tree
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RemoveSandboxDirTree001, TestSize.Level0)
+{
+    SandboxDirGuard guard("remove_dir_tree");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    SandboxManager manager;
+    guard.Bind(manager);
+
+    const std::string outside = MakeTempRoot("remove_dir_outside");
+    ASSERT_FALSE(outside.empty());
+    const std::string outsideRoot = outside + "/root";
+    ASSERT_TRUE(std::filesystem::create_directories(outsideRoot, ec));
+    EXPECT_EQ(SANDBOX_ERR_PATH_INVALID, manager.RemoveSandboxDirTree(outsideRoot));
+    EXPECT_TRUE(SandboxDirGuard::Exists(outsideRoot));
+
+    EXPECT_EQ(SANDBOX_ERR_PATH_INVALID,
+        manager.RemoveSandboxDirTree(guard.BaseDir() + "/deadbeef"));
+
+    const std::string asFile = guard.BaseDir() + "/cafebabe";
+    {
+        std::ofstream file(asFile);
+        ASSERT_TRUE(file.is_open());
+    }
+    EXPECT_EQ(SANDBOX_ERR_PATH_INVALID, manager.RemoveSandboxDirTree(asFile));
+    std::filesystem::remove(asFile, ec);
+
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    ASSERT_EQ(0, symlink("/tmp", (guard.RootPath() + "/link").c_str()));
+    {
+        std::ofstream payload(guard.RootPath() + "/payload");
+        ASSERT_TRUE(payload.is_open());
+    }
+    EXPECT_EQ(SANDBOX_SUCCESS, manager.RemoveSandboxDirTree(guard.RootPath()));
+    EXPECT_FALSE(SandboxDirGuard::Exists(guard.RootPath()));
+
+    std::filesystem::remove_all(outside, ec);
+}
+
+/**
+ * @tc.name: Cleanup005
+ * @tc.desc: An owned root that is already gone needs no lock removal
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, Cleanup005, TestSize.Level0)
+{
+    SandboxDirGuard guard("cleanup_missing_root");
+    ASSERT_TRUE(guard.MountRootExists());
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.newRootPath_ = guard.BaseDir() + "/deadbeef";
+    manager.mountTargets_.clear();
+    manager.Cleanup();
+    EXPECT_TRUE(manager.newRootPath_.empty());
+}
+
+/**
+ * @tc.name: IsOwnedSandboxRoot001
+ * @tc.desc: Only canonical paths strictly under the base are owned
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, IsOwnedSandboxRoot001, TestSize.Level0)
+{
+    SandboxManager manager;
+    const std::string base = "/tmp/claw_ut_owned_" + std::to_string(getpid());
+    manager.sandboxBaseDir_ = base;
+    EXPECT_TRUE(manager.IsOwnedSandboxRoot(base + "/x"));
+    EXPECT_FALSE(manager.IsOwnedSandboxRoot(base));
+    EXPECT_FALSE(manager.IsOwnedSandboxRoot("/tmp/claw_ut_other/x"));
+    EXPECT_FALSE(manager.IsOwnedSandboxRoot(base + "/x/.."));
+
+    // The base may carry a trailing slash; its derived paths still match.
+    manager.sandboxBaseDir_ = base + "/";
+    EXPECT_TRUE(manager.IsOwnedSandboxRoot(base + "/y"));
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot003
+ * @tc.desc: A lock this launch created is not evidence that the older root is dead
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot003, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_no_lock_file");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    const std::string lockPath = guard.RootPath() + ".lock";
+    int lockFd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+    ASSERT_GE(lockFd, 0);
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.sessionLockFd_ = lockFd;
+    const char *reason = nullptr;
+    EXPECT_FALSE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        lockPath, false, reason));
+    EXPECT_NE(std::string::npos, std::string(reason).find("no earlier lock file"));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    // The lock belonged to this launch, so it does not outlive the attempt.
+    EXPECT_FALSE(SandboxDirGuard::Exists(lockPath));
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot004
+ * @tc.desc: A dangling link at the root path counts as already removed
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot004, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_dangling");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    ASSERT_EQ(0, symlink((guard.BaseDir() + "/nowhere").c_str(), guard.RootPath().c_str()));
+    const std::string lockPath = guard.RootPath() + ".lock";
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    int lockFd = open(lockPath.c_str(), O_RDWR);
+    ASSERT_GE(lockFd, 0);
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+    manager.sessionLockFd_ = lockFd;
+    const char *reason = nullptr;
+    EXPECT_TRUE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        lockPath, true, reason));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot005
+ * @tc.desc: A root that cannot be removed keeps its lock and says why
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot005, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_undeletable");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    const std::string target = guard.BaseDir() + "/target";
+    ASSERT_TRUE(std::filesystem::create_directories(target, ec));
+    ASSERT_EQ(0, symlink(target.c_str(), guard.RootPath().c_str()));
+    const std::string lockPath = guard.RootPath() + ".lock";
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    int lockFd = open(lockPath.c_str(), O_RDWR);
+    ASSERT_GE(lockFd, 0);
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+    manager.sessionLockFd_ = lockFd;
+    const char *reason = nullptr;
+    EXPECT_FALSE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        lockPath, true, reason));
+    EXPECT_NE(std::string::npos, std::string(reason).find("could not be removed"));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+
+    std::filesystem::remove_all(target, ec);
+}
+
+/**
+ * @tc.name: CreateSessionRoot009
+ * @tc.desc: An empty base or one under a regular file fails before any lock exists
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot009, TestSize.Level0)
+{
+    SandboxManager emptyBase;
+    emptyBase.sandboxBaseDir_.clear();
+    EXPECT_EQ(SANDBOX_ERR_PATH_INVALID, emptyBase.CreateSessionRoot());
+
+    const std::string root = MakeTempRoot("create_base_under_file");
+    ASSERT_FALSE(root.empty());
+    const std::string blocker = root + "/blocker";
+    {
+        std::ofstream file(blocker);
+        ASSERT_TRUE(file.is_open());
+    }
+    SandboxManager underFile;
+    underFile.sandboxBaseDir_ = blocker + "/base";
+    underFile.resources_.memcgRoot_ = root + "/memcg";
+    underFile.resources_.pidsRoot_ = root + "/pids";
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED, underFile.CreateSessionRoot());
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: CreateSessionRoot010
+ * @tc.desc: A directory at the lock path cannot be opened as a lock file
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot010, TestSize.Level0)
+{
+    SandboxDirGuard guard("create_lock_dir");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath() + ".lock", ec));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED, manager.CreateSessionRoot());
+    EXPECT_TRUE(manager.newRootPath_.empty());
+}
+
+/**
+ * @tc.name: EstablishSessionRoot001
+ * @tc.desc: A root that cannot be created drops the launch's own lock
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, EstablishSessionRoot001, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("establish_mkdir_fail");
+    ASSERT_FALSE(root.empty());
+    const std::string blocker = root + "/blocker";
+    {
+        std::ofstream file(blocker);
+        ASSERT_TRUE(file.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sessionLockFd_ = -1;
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED,
+        manager.EstablishSessionRoot("sess", blocker + "/child", root + "/sess.lock"));
+    EXPECT_TRUE(manager.newRootPath_.empty());
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: RetireDeadSession002
+ * @tc.desc: A root outside the owned base is not removed, and its lock stays
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RetireDeadSession002, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("retire_unowned");
+    ASSERT_FALSE(root.empty());
+    const std::string subPath = root + "/session";
+    const std::string lockPath = subPath + ".lock";
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(subPath, ec));
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sandboxBaseDir_ = root + "/base_elsewhere";
+    manager.resources_.memcgRoot_ = root + "/memcg";
+    manager.resources_.pidsRoot_ = root + "/pids";
+    int probeFd = HoldSessionLockForTest(lockPath);
+    ASSERT_GE(probeFd, 0);
+    EXPECT_FALSE(manager.RetireDeadSession(subPath, lockPath, probeFd));
+    EXPECT_EQ(-1, probeFd);
+    EXPECT_TRUE(SandboxDirGuard::Exists(subPath));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: RetireDeadSession003
+ * @tc.desc: A root that is already gone only needs its lock removed
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RetireDeadSession003, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("retire_root_gone");
+    ASSERT_FALSE(root.empty());
+    const std::string subPath = root + "/session";
+    const std::string lockPath = subPath + ".lock";
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sandboxBaseDir_ = root;
+    manager.resources_.memcgRoot_ = root + "/memcg";
+    manager.resources_.pidsRoot_ = root + "/pids";
+    int probeFd = HoldSessionLockForTest(lockPath);
+    ASSERT_GE(probeFd, 0);
+    EXPECT_TRUE(manager.RetireDeadSession(subPath, lockPath, probeFd));
+    EXPECT_FALSE(SandboxDirGuard::Exists(lockPath));
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: RemoveSandboxDirTree002
+ * @tc.desc: An owned root that is already gone is reported, not treated as deleted
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RemoveSandboxDirTree002, TestSize.Level0)
+{
+    SandboxDirGuard guard("remove_tree_missing");
+    ASSERT_TRUE(guard.MountRootExists());
+    SandboxManager manager;
+    guard.Bind(manager);
+    EXPECT_EQ(SANDBOX_ERR_PATH_INVALID,
+        manager.RemoveSandboxDirTree(guard.BaseDir() + "/missing"));
+}
+
+/**
+ * @tc.name: SweepStaleSessions005
+ * @tc.desc: A free lock with a busy session cgroup is not retired
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions005, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweep_busy_session");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+    const std::string cgroup = guard.BaseDir() + "/memcg/cli_sandbox/100/com.example/" + guard.Name();
+    ASSERT_TRUE(std::filesystem::create_directories(cgroup, ec));
+    {
+        std::ofstream keep(cgroup + "/keep");
+        ASSERT_TRUE(keep.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.currentUserId = "100";
+    manager.config_.bundleName = "com.example";
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+    EXPECT_TRUE(std::filesystem::exists(cgroup + "/keep", ec));
+}
+
+/**
+ * @tc.name: Cleanup006
+ * @tc.desc: A pair that cannot be removed keeps its lock for the next sweep
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, Cleanup006, TestSize.Level0)
+{
+    SandboxDirGuard guard("cleanup_pair_fail");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+    // Owned by path, but a link is not a tree that RemoveSandboxDirTree deletes.
+    ASSERT_EQ(0, symlink(guard.BaseDir().c_str(), guard.RootPath().c_str()));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.config_.name = guard.Name();
+    manager.newRootPath_ = guard.RootPath();
+    manager.mountTargets_.clear();
+    manager.Cleanup();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
+    EXPECT_TRUE(manager.newRootPath_.empty());
+}
+
+/**
+ * @tc.name: CreateSessionRoot011
+ * @tc.desc: A failed entropy source fails the launch instead of drawing a guessable name
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, CreateSessionRoot011, TestSize.Level0)
+{
+    SandboxDirGuard guard("create_no_entropy");
+    ASSERT_TRUE(guard.MountRootExists());
+    SandboxManager manager;
+    guard.Bind(manager);
+
+    ScopedLifecycleMock mock;
+    g_lifecycleMockState.getrandomFail = true;
+    EXPECT_EQ(SANDBOX_ERR_SANDBOX_PATH_EXHAUSTED, manager.CreateSessionRoot());
+}
+
+/**
+ * @tc.name: AcquireSessionLock001
+ * @tc.desc: Lock faults map to refusals, and an unreadable owner is still "active"
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, AcquireSessionLock001, TestSize.Level0)
+{
+    SandboxDirGuard guard("acquire_lock_faults");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.BaseDir(), ec));
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    ScopedLifecycleMock mock;
+    bool lockFileExisted = false;
+    g_lifecycleMockState.setLockErrno = ENOLCK;
+    EXPECT_EQ(SANDBOX_ERR_PATH_CREATE_FAILED,
+        manager.AcquireSessionLock(guard.Name(), lockFileExisted));
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+
+    g_lifecycleMockState.setLockErrno = EACCES;
+    EXPECT_EQ(SANDBOX_ERR_SESSION_ALREADY_ACTIVE,
+        manager.AcquireSessionLock(guard.Name(), lockFileExisted));
+
+    // A conflicting lock whose owner cannot be read still means "active".
+    g_lifecycleMockState.setLockErrno = EAGAIN;
+    g_lifecycleMockState.getLockMode = 1;
+    EXPECT_EQ(SANDBOX_ERR_SESSION_ALREADY_ACTIVE,
+        manager.AcquireSessionLock(guard.Name(), lockFileExisted));
+    g_lifecycleMockState.getLockMode = 2;
+    EXPECT_EQ(SANDBOX_ERR_SESSION_ALREADY_ACTIVE,
+        manager.AcquireSessionLock(guard.Name(), lockFileExisted));
+}
+
+/**
+ * @tc.name: RetireDeadSession004
+ * @tc.desc: A lock that cannot be unlinked is reported but not retried forever
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, RetireDeadSession004, TestSize.Level0)
+{
+    const std::string root = MakeTempRoot("retire_unlink_fail");
+    ASSERT_FALSE(root.empty());
+    const std::string subPath = root + "/session";
+    const std::string lockPath = subPath + ".lock";
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(subPath, ec));
+    {
+        std::ofstream lock(lockPath);
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    manager.sandboxBaseDir_ = root;
+    manager.resources_.memcgRoot_ = root + "/memcg";
+    manager.resources_.pidsRoot_ = root + "/pids";
+    int probeFd = HoldSessionLockForTest(lockPath);
+    ASSERT_GE(probeFd, 0);
+
+    ScopedLifecycleMock mock;
+    g_lifecycleMockState.failUnlinkPath = lockPath;
+    // The tree is gone, so the pair is considered retired even though the
+    // unlink failed; the leftover lock is the known leak path.
+    EXPECT_TRUE(manager.RetireDeadSession(subPath, lockPath, probeFd));
+    EXPECT_FALSE(SandboxDirGuard::Exists(subPath));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+
+    std::filesystem::remove_all(root, ec);
+}
+
+/**
+ * @tc.name: ReclaimStaleSessionRoot006
+ * @tc.desc: A lock that cannot be dropped is logged, and the launch still fails
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, ReclaimStaleSessionRoot006, TestSize.Level0)
+{
+    SandboxDirGuard guard("reclaim_unlink_fail");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    const std::string lockPath = guard.RootPath() + ".lock";
+    int lockFd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+    ASSERT_GE(lockFd, 0);
+    SANDBOX_FDSAN_MARK(lockFd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    manager.sessionLockFd_ = lockFd;
+    const char *reason = nullptr;
+
+    ScopedLifecycleMock mock;
+    g_lifecycleMockState.failUnlinkPath = lockPath;
+    EXPECT_FALSE(manager.ReclaimStaleSessionRoot(guard.Name(), guard.RootPath(),
+        lockPath, false, reason));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(lockPath));
+    EXPECT_EQ(-1, manager.sessionLockFd_);
+}
+
+/**
+ * @tc.name: SweepStaleSessions009
+ * @tc.desc: A probe that cannot lock assumes the session is alive and leaves it alone
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxMountTest, SweepStaleSessions009, TestSize.Level0)
+{
+    SandboxDirGuard guard("sweep_probe_faults");
+    ASSERT_TRUE(guard.MountRootExists());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(guard.RootPath(), ec));
+    {
+        std::ofstream lock(guard.RootPath() + ".lock");
+        ASSERT_TRUE(lock.is_open());
+    }
+
+    SandboxManager manager;
+    guard.Bind(manager);
+    ScopedLifecycleMock mock;
+    g_lifecycleMockState.setLockErrno = ENOLCK;
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    g_lifecycleMockState.setLockErrno = EACCES;
+    manager.SweepStaleSessions();
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath()));
+    EXPECT_TRUE(SandboxDirGuard::Exists(guard.RootPath() + ".lock"));
 }
 
 } // namespace SANDBOX

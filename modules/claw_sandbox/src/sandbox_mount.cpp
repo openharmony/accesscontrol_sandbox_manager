@@ -44,6 +44,7 @@
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <sched.h>
@@ -64,9 +65,6 @@ namespace OHOS {
 namespace AccessControl {
 namespace SANDBOX {
 
-// Sandbox base directory
-constexpr const char *SANDBOX_BASE_DIR = "/mnt/sandbox/claw";
-
 // Read proc group
 constexpr const char *READ_PROC_GROUP = "readproc";
 
@@ -76,8 +74,8 @@ constexpr int MAX_TRY_CNT = 3;
 // Sandbox directory mode
 constexpr mode_t DIR_MODE = 0711;
 
-// Hex string generation constants
-constexpr int HEX_CNT = 16;
+// The random field of a generated name is six decimal digits.
+constexpr uint32_t RANDOM_NAME_MODULUS = 1000000;
 
 // Namespace path buffer size
 constexpr size_t NS_PATH_BUF_SIZE = 256;
@@ -468,7 +466,7 @@ int OpenBindTarget(const std::string &root, const std::string &target,
 
 /*
  * A "/" target names the sandbox root itself rather than a path below it. The
- * root is created by CreateNewRoot and is never walked component by component:
+ * root is created by CreateSessionRoot and is never walked component by component:
  * a bind aimed at "/" lands directly on it.
  */
 int OpenMountTarget(const std::string &root, const std::string &target, bool isDirectory,
@@ -1292,46 +1290,60 @@ int SandboxManager::EnterCallerSandbox()
 }
 
 /*
- * ==================== Sandbox root and namespace ====================
+ * ======================== Session lifecycle ========================
  *
- * Create the root the view is built in, enter the new mount namespace, and
- * make the root a mount point for pivot_root.
+ * A session is a name, a root and a lock. The monitor holds the lock for the
+ * whole session; sweep uses it plus cgroup emptiness to decide a session is
+ * dead.
+ *
+ * "<name>" and "<name>.lock" are a pair: a root without its lock is invisible
+ * to every sweep and to every later launch, so it is never reclaimed. Each
+ * branch below therefore either creates both or keeps both.
+ *
+ * SweepStaleSessions, per entry under the base directory:
+ *
+ *   #   lock file  probe                 cgroup  action  outcome
+ *   S1  -          not a directory       -       skip    stray .lock, leaks
+ *   S2  absent     -                     -       skip    foreign or legacy, leaks
+ *   S3  present    held by a session     -       skip    live session
+ *   S4  present    other error           -       skip    probe failed, assume alive
+ *   S5  present    WRLCK, inode differs  -       skip    retired by a peer
+ *   S6  present    free                  busy    skip    "still has cgroup members"
+ *   S7  present    free                  empty   retire  delete, unlink
+ *
+ * After a name is drawn, for this launch's own <name>:
+ *
+ *   #    lock                     root     branch                   outcome
+ *   C1   created here, now WRLCK  absent   mkdir                    pair created
+ *   C2   created here, now WRLCK  present  no evidence of death     lock dropped, root leaks
+ *   C3   pre-existing, now WRLCK  absent   mkdir                    orphan lock adopted
+ *   C4   pre-existing, now WRLCK  present  cgroup still busy        lock kept, retry later
+ *   C5   pre-existing, now WRLCK  present  cgroup empty, tree gone  name reused, lock reused
+ *   C6   pre-existing, now WRLCK  present  tree removal failed      lock kept, retry later
+ *   C7   held by another session  any      not consulted            SESSION_ALREADY_ACTIVE
+ *   C8   open or lock error       any      not consulted            PATH_CREATE_FAILED
+ *
+ * A lock is never optional: a session whose lock cannot be taken fails the
+ * launch (C8), so every root created here starts with its lock. The one branch
+ * that can still strand a root is C2, and it does so by choice - the pair was
+ * complete at that moment. Everything else creates the pair or keeps it for the
+ * next sweep.
  */
 
 static std::string GenerateSandboxName(void)
 {
-    // Calculate required bytes: 1 byte provides 2 hexadecimal characters.
-    size_t byteCnt = (HEX_CNT + 1) / 2;
-    std::vector<unsigned char> rand_bytes(byteCnt);
-
-    // Fetch cryptographically secure pseudo-random bytes.
-    // GRND_NONBLOCK ensures the system call does not block the sandbox process.
-    ssize_t ret = getrandom(rand_bytes.data(), rand_bytes.size(), GRND_NONBLOCK);
-    if (ret != static_cast<ssize_t>(rand_bytes.size())) {
-        // Sandbox security must not be compromised; fail hard if entropy is unavailable.
+    // <label>_<time>_<random>: readable, unique, and accepted by IsValidSessionName.
+    uint32_t randomValue = 0;
+    // GRND_NONBLOCK so a missing entropy source cannot block the launch.
+    if (getrandom(&randomValue, sizeof(randomValue), GRND_NONBLOCK) !=
+        static_cast<ssize_t>(sizeof(randomValue))) {
+        // Sandbox security must not be compromised; fail hard instead.
         return "";
     }
-
-    std::ostringstream oss;
-    for (size_t i = 0; i < byteCnt; ++i) {
-        // setw(2) and setfill('0') guarantee that values like 0x5 become "05" instead of "5".
-        oss << std::hex << std::setw(2) << std::setfill('0')
-            << static_cast<int>(rand_bytes[i]);
-    }
-
-    std::string result = oss.str();
-
-    // Truncate the extra character if HEX_CNT is an odd number.
-    return result.substr(0, HEX_CNT);
-}
-
-static bool IsDirectoryExist(const std::string &path)
-{
-    struct stat st;
-    if (stat(path.c_str(), &st) != 0) {
-        return false;
-    }
-    return S_ISDIR(st.st_mode);
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return "auto" + std::to_string(getpid()) + "_" + std::to_string(now) + "_" +
+        std::to_string(randomValue % RANDOM_NAME_MODULUS);
 }
 
 static int CreateDirRecursive(const std::string &path, mode_t mode)
@@ -1363,78 +1375,443 @@ static int CreateDirRecursive(const std::string &path, mode_t mode)
     return SANDBOX_SUCCESS;
 }
 
-int SandboxManager::CreateSandboxWithName(const std::string &name)
+/*
+ * Session liveness files: <base>/<id> paired with <base>/<id>.lock. A live
+ * session holds a write lock; a sweeper that can take one of its own knows the
+ * monitor is gone. Root and lock live and die together (Session lifecycle).
+ */
+static constexpr mode_t SESSION_LOCK_MODE = 0644;
+static constexpr const char *SESSION_LOCK_SUFFIX = ".lock";
+// Each retry reopens the current inode after a peer retired the old one.
+static constexpr int SESSION_LOCK_RETRY_CNT = 3;
+
+std::string SandboxManager::GetSessionLockPath(const std::string &name)
 {
-    std::string sandboxPath = std::string(SANDBOX_BASE_DIR) + "/" + name;
-    int ret = CreateDirRecursive(sandboxPath, DIR_MODE);
-    if (ret != SANDBOX_SUCCESS) {
-        std::cerr << "Error: Failed to create sandbox directory: " << sandboxPath <<
-                  " (" << strerror(errno) << ")" << std::endl;
-        SANDBOX_LOGE("Failed to create sandbox directory: %{public}s, errno: %{public}s",
-            sandboxPath.c_str(), strerror(errno));
-        return ret;
+    return sandboxBaseDir_ + "/" + name + SESSION_LOCK_SUFFIX;
+}
+
+/*
+ * O_NOFOLLOW and the regular-file check keep locks off symlinks, devices and
+ * FIFOs. No RAII wrapper: the fd must outlive the open() scope for the whole
+ * session, and is closed explicitly on both sides - the child's inherited copy
+ * in ChildAfterFork, the owner's in ~SandboxManager. It is tagged here with the
+ * caller's site, so every close in that chain can assert the owner.
+ */
+static int OpenSessionLockFile(const std::string &lockPath, bool create, uint64_t site)
+{
+    int flags = O_RDWR | O_NOFOLLOW;
+    if (create) {
+        flags |= O_CREAT;
     }
-    config_.name = name;
-    newRootPath_ = sandboxPath;
+    int fd = open(lockPath.c_str(), flags, SESSION_LOCK_MODE);
+    if (fd < 0) {
+        return -1;
+    }
+    SANDBOX_FDSAN_MARK(fd, site);
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int savedErrno = errno;
+        SANDBOX_FDSAN_CLOSE(fd, site);
+        errno = savedErrno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        SANDBOX_FDSAN_CLOSE(fd, site);
+        errno = EINVAL;
+        return -1;
+    }
+    return fd;
+}
+
+// F_SETLK on the whole file. Probe with WRLCK: it conflicts with a session's
+// lock whatever type that lock is, so the probe never depends on the steady
+// state being read or write.
+static bool TryFileLock(int fd, short type)
+{
+    struct flock lock = {};
+    lock.l_type = type;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = 0;
+    lock.l_len = 0;
+    return fcntl(fd, F_SETLK, &lock) == 0;
+}
+
+// Owner of a conflicting lock, for logging only. Call it after a failed
+// TryFileLock, and ask for a write lock for the same reason probes do.
+static pid_t GetFileLockOwner(int fd)
+{
+    struct flock probe = {};
+    probe.l_type = F_WRLCK;
+    probe.l_whence = SEEK_SET;
+    probe.l_start = 0;
+    probe.l_len = 0;
+    if (fcntl(fd, F_GETLK, &probe) != 0 || probe.l_type == F_UNLCK) {
+        return -1;
+    }
+    return probe.l_pid;
+}
+
+/*
+ * Undo a lock taken for a launch that will not happen: unlink first, while the
+ * lock still protects the name, then close. fd < 0 means this launch owns no
+ * file to remove.
+ */
+static void DropSessionLock(int fd, const std::string &lockPath)
+{
+    if (fd < 0) {
+        return;
+    }
+    SANDBOX_LOGD("dropping session lock %{public}s", lockPath.c_str());
+    if (!lockPath.empty() && unlink(lockPath.c_str()) != 0 && errno != ENOENT) {
+        SANDBOX_LOGW("failed to remove session lock %{public}s: %{public}s",
+            lockPath.c_str(), strerror(errno));
+    }
+    SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+}
+
+int SandboxManager::PrepareSandboxName()
+{
+    // An explicit name is the caller's session id and must be a legal directory
+    // name. An empty name is generated inside the create retry loop.
+    if (config_.name.empty()) {
+        return SANDBOX_SUCCESS;
+    }
+    if (!IsValidSessionName(config_.name)) {
+        std::cerr << "Error: invalid sandbox name: " << config_.name << std::endl;
+        SANDBOX_LOGE("invalid sandbox name: %{public}s", config_.name.c_str());
+        return SANDBOX_ERR_BAD_PARAMETERS;
+    }
     return SANDBOX_SUCCESS;
 }
 
-int SandboxManager::CreateSandboxAutoName()
+/*
+ * Take the session lock for a name. WRITE makes both the "root absent -> create"
+ * check and the steady state exclusive, so the name has exactly one owner from
+ * before mkdir until the process exits. A held lock (EAGAIN/EACCES) means a live
+ * session owns the name; any other failure, including a filesystem that cannot
+ * honour the lock, refuses the launch rather than running untracked.
+ */
+int SandboxManager::AcquireSessionLock(const std::string &name, bool &lockFileExisted)
 {
-    uint32_t tryCnt = 0;
-    while (tryCnt < MAX_TRY_CNT) {
-        std::string sandboxName = GenerateSandboxName();
-        if (sandboxName.empty()) {
+    lockFileExisted = false;
+
+    const std::string lockPath = GetSessionLockPath(name);
+    for (int attempt = 0; attempt < SESSION_LOCK_RETRY_CNT; ++attempt) {
+        SANDBOX_LOGD("session lock %{public}s: attempt %{public}d",
+            lockPath.c_str(), attempt + 1);
+        lockFileExisted = access(lockPath.c_str(), F_OK) == 0;
+        int fd = OpenSessionLockFile(lockPath, true, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+        if (fd < 0) {
+            std::cerr << "Error: open session lock " << lockPath <<
+                " failed: " << strerror(errno) << std::endl;
+            SANDBOX_LOGE("open session lock %{public}s failed: %{public}s",
+                lockPath.c_str(), strerror(errno));
+            return SANDBOX_ERR_PATH_CREATE_FAILED;
+        }
+
+        if (!TryFileLock(fd, F_WRLCK)) {
+            const int lockErrno = errno;
+            /*
+             * A conflicting lock reports EAGAIN, or EACCES per POSIX: both mean
+             * another session owns the name, not a permission problem. The owner
+             * has to be read before close, so the log keeps the pid.
+             */
+            if (lockErrno == EAGAIN || lockErrno == EACCES) {
+                SANDBOX_LOGW("session %{public}s is active (lock held by pid %{public}d): %{public}s",
+                    name.c_str(), static_cast<int>(GetFileLockOwner(fd)), strerror(lockErrno));
+                SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+                return SANDBOX_ERR_SESSION_ALREADY_ACTIVE;
+            }
+            // ENOLCK/EINVAL land here on purpose: a session that cannot be
+            // tracked cannot be reclaimed, so refuse it instead of paying for a
+            // root nobody will ever sweep.
+            std::cerr << "Error: lock session " << lockPath << " failed: " <<
+                strerror(lockErrno) << std::endl;
+            SANDBOX_LOGE("lock session %{public}s failed: %{public}s",
+                lockPath.c_str(), strerror(lockErrno));
+            SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+            return SANDBOX_ERR_PATH_CREATE_FAILED;
+        }
+        if (!IsFdSameFileAsPath(fd, lockPath)) {
+            // The old inode was retired while we locked it; lock the new one.
+            SANDBOX_LOGD("session lock %{public}s was retired while locking, retrying",
+                lockPath.c_str());
+            SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+            continue;
+        }
+        SANDBOX_LOGD("session lock %{public}s acquired (fd=%{public}d)", lockPath.c_str(), fd);
+        sessionLockFd_ = fd;
+        return SANDBOX_SUCCESS;
+    }
+
+    std::cerr << "Error: session lock " << lockPath << " keeps being replaced" << std::endl;
+    SANDBOX_LOGE("session lock %{public}s keeps being replaced", lockPath.c_str());
+    return SANDBOX_ERR_PATH_CREATE_FAILED;
+}
+
+bool SandboxManager::ReclaimStaleSessionRoot(const std::string &name, const std::string &sandboxPath,
+                                             const std::string &lockPath, bool lockFileExisted,
+                                             const char *&reason)
+{
+    reason = "no earlier lock file, cannot prove it is dead";
+    bool reclaimed = false;
+    if (lockFileExisted) {
+        /*
+         * Reclaim on hard evidence only: the lock file predates this launch and
+         * the write lock we hold proves its session is gone. A lock this launch
+         * created proves nothing about an older root, which is left alone. The
+         * cgroup leaf is this launch's own <user>/<bundle>, the only scope a root
+         * in its own mount view can speak for.
+         */
+        if (!RemoveStaleSessionCgroupAt(config_.currentUserId, config_.bundleName, name)) {
+            reason = "session cgroup still has members";
+        } else if (RemoveSandboxDirTree(sandboxPath) == SANDBOX_SUCCESS ||
+                   access(sandboxPath.c_str(), F_OK) != 0) {
+            // Gone already counts as reclaimed.
+            reclaimed = true;
+        } else {
+            reason = "stale root could not be removed";
+        }
+    }
+    if (reclaimed) {
+        return true;
+    }
+    // A pre-existing lock stays with its root for the next sweep; one this
+    // launch created must not outlive the failed attempt.
+    if (lockFileExisted) {
+        SANDBOX_FDSAN_CLOSE(sessionLockFd_, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+    } else {
+        DropSessionLock(sessionLockFd_, lockPath);
+    }
+    sessionLockFd_ = -1;
+    return false;
+}
+
+SandboxManager::StaleRootAction SandboxManager::HandleExistingSessionRoot(const std::string &name,
+    const std::string &sandboxPath, const std::string &lockPath, bool lockFileExisted, bool explicitName)
+{
+    const char *keepReason = nullptr;
+    if (ReclaimStaleSessionRoot(name, sandboxPath, lockPath, lockFileExisted, keepReason)) {
+        SANDBOX_LOGD("reclaimed stale session root %{public}s", sandboxPath.c_str());
+        return StaleRootAction::RECLAIMED;
+    }
+    if (!explicitName) {
+        SANDBOX_LOGD("session root %{public}s is still in use (%{public}s), drawing another name",
+            sandboxPath.c_str(), keepReason);
+        return StaleRootAction::RETRY;
+    }
+    std::cerr << "Error: sandbox directory already exists: " << sandboxPath
+              << " (" << keepReason << ")" << std::endl;
+    SANDBOX_LOGE("sandbox directory already exists: %{public}s (%{public}s)",
+        sandboxPath.c_str(), keepReason);
+    return StaleRootAction::FAIL;
+}
+
+int SandboxManager::EstablishSessionRoot(const std::string &name, const std::string &sandboxPath,
+                                         const std::string &lockPath)
+{
+    if (mkdir(sandboxPath.c_str(), DIR_MODE) != 0) {
+        const int mkdirErrno = errno;
+        DropSessionLock(sessionLockFd_, lockPath);
+        sessionLockFd_ = -1;
+        std::cerr << "Error: mkdir " << sandboxPath << " failed: " << strerror(mkdirErrno) << std::endl;
+        SANDBOX_LOGE("mkdir %{public}s failed: %{public}s",
+            sandboxPath.c_str(), strerror(mkdirErrno));
+        return SANDBOX_ERR_PATH_CREATE_FAILED;
+    }
+    // The root is the view root: binds attach under it and pivot_root enters it.
+    config_.name = name;
+    newRootPath_ = sandboxPath;
+    SANDBOX_LOGD("Created new root at %{public}s", sandboxPath.c_str());
+    return SANDBOX_SUCCESS;
+}
+
+int SandboxManager::CreateSessionRoot()
+{
+    const bool explicitName = !config_.name.empty();
+
+    // The base directory has to exist before the first lock file can.
+    int ret = CreateDirRecursive(sandboxBaseDir_, DIR_MODE);
+    if (ret != SANDBOX_SUCCESS) {
+        return ret;
+    }
+    SANDBOX_LOGD("session base ready at %{public}s", sandboxBaseDir_.c_str());
+
+    /*
+     * Reclaim dead sessions first: nothing of this launch exists yet, so a stale
+     * same-name pair cannot be mistaken for ours. It must also precede this
+     * launch's own locks - a per-process record lock would probe as free.
+     */
+    SweepStaleSessions();
+
+    for (int tryCnt = 0; tryCnt < MAX_TRY_CNT; ++tryCnt) {
+        const std::string name = explicitName ? config_.name : GenerateSandboxName();
+        if (name.empty()) {
             std::cerr << "Error: Failed to generate secure random sandbox name" << std::endl;
             SANDBOX_LOGE("Failed to generate secure random sandbox name");
             return SANDBOX_ERR_SANDBOX_PATH_EXHAUSTED;
         }
+        SANDBOX_LOGD("session attempt %{public}d: name=%{public}s", tryCnt + 1, name.c_str());
+        const std::string sandboxPath = sandboxBaseDir_ + "/" + name;
+        const std::string lockPath = GetSessionLockPath(name);
 
-        std::string sandboxPath = std::string(SANDBOX_BASE_DIR) + "/" + sandboxName;
-        if (IsDirectoryExist(sandboxPath)) {
-            tryCnt++;
-            continue;
-        }
-        int ret = CreateDirRecursive(sandboxPath, DIR_MODE);
-        if (ret != SANDBOX_SUCCESS) {
-            std::cerr << "Error: Failed to create sandbox directory: " << sandboxPath <<
-                      " (" << strerror(errno) << ")" << std::endl;
-            SANDBOX_LOGE("Failed to create sandbox directory: %{public}s, errno: %{public}s",
-                sandboxPath.c_str(), strerror(errno));
+        bool lockFileExisted = false;
+        ret = AcquireSessionLock(name, lockFileExisted);
+        if (ret == SANDBOX_ERR_SESSION_ALREADY_ACTIVE) {
+            if (!explicitName) {
+                // The random name is taken; draw another one.
+                continue;
+            }
+            std::cerr << "Error: sandbox session " << name << " is already active" << std::endl;
             return ret;
         }
-        config_.name = sandboxName;
-        newRootPath_ = sandboxPath;
-        return SANDBOX_SUCCESS;
+        if (ret != SANDBOX_SUCCESS) {
+            return ret;
+        }
+
+        // CreateDirRecursive swallows EEXIST, so check the root explicitly; the
+        // write lock makes this check-and-create exclusive.
+        if (access(sandboxPath.c_str(), F_OK) == 0) {
+            switch (HandleExistingSessionRoot(name, sandboxPath, lockPath, lockFileExisted,
+                explicitName)) {
+                case StaleRootAction::RECLAIMED:
+                    break;
+                case StaleRootAction::RETRY:
+                    continue;
+                case StaleRootAction::FAIL:
+                    return SANDBOX_ERR_PATH_EXISTS;
+            }
+        }
+
+        return EstablishSessionRoot(name, sandboxPath, lockPath);
     }
+
     std::cerr << "Error: Exhausted all retries for sandbox path creation" << std::endl;
     SANDBOX_LOGE("Exhausted all retries for sandbox path creation");
     return SANDBOX_ERR_SANDBOX_PATH_EXHAUSTED;
 }
 
+/*
+ * Take the sweep's write lock on a session lock file. True only when the file is
+ * still the one linked at lockPath and nobody holds it; a live session or an
+ * unreadable lock leaves probeFd closed and returns false.
+ */
+static bool ProbeDeadSession(const std::string &subPath, const std::string &lockPath, int &probeFd)
+{
+    probeFd = -1;
+    int fd = OpenSessionLockFile(lockPath, false, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+    if (fd < 0) {
+        SANDBOX_LOGW("sweep: open %{public}s failed: %{public}s",
+            lockPath.c_str(), strerror(errno));
+        return false;
+    }
+    // WRLCK is the only probe that conflicts with a live session's lock, and it
+    // does so whatever type the session holds.
+    if (!TryFileLock(fd, F_WRLCK)) {
+        const int probeErrno = errno;
+        if (probeErrno == EAGAIN || probeErrno == EACCES) {
+            SANDBOX_LOGD("sweep: %{public}s is alive (lock held by pid %{public}d)",
+                subPath.c_str(), static_cast<int>(GetFileLockOwner(fd)));
+        } else {
+            // Any other errno: the lock cannot be inspected, so the session is
+            // assumed alive. Removing it here would be deleting on ignorance.
+            SANDBOX_LOGW("sweep: cannot probe %{public}s: %{public}s",
+                lockPath.c_str(), strerror(probeErrno));
+        }
+        SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+        return false;
+    }
+    if (!IsFdSameFileAsPath(fd, lockPath)) {
+        // Retired between our open and our lock; there is nothing left here.
+        SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+        return false;
+    }
+    probeFd = fd;
+    return true;
+}
+
+bool SandboxManager::RetireDeadSession(const std::string &subPath, const std::string &lockPath,
+                                       int &probeFd)
+{
+    // The probe lock is held until the pair is gone: releasing it first would let a
+    // same-name launch create a root here, which the delete would then remove.
+    const int ret = RemoveSessionPair(subPath, lockPath);
+    SANDBOX_FDSAN_CLOSE(probeFd, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+    probeFd = -1;
+    return ret == SANDBOX_SUCCESS;
+}
+
+void SandboxManager::SweepStaleSessions()
+{
+    /*
+     * Cgroups are kernel-wide and need their own pass: after pivot_root the
+     * parent skips Cleanup by path, and the sandboxed command never runs one.
+     * Every live session still has its root, which is what tells it apart from
+     * a cgroup whose session is gone.
+     */
+    // Only this session's own <user>/<bundle> is inspected: the roots below
+    // sandboxBaseDir_ live in this launch's mount view, so they can only speak
+    // for sessions of the same bundle.
+    if (!resources_.RemoveOrphans(sandboxBaseDir_, config_.currentUserId, config_.bundleName)) {
+        SANDBOX_LOGW("sweep: some orphan session cgroups could not be removed");
+    }
+
+    DIR *dir = opendir(sandboxBaseDir_.c_str());
+    if (dir == nullptr) {
+        SANDBOX_LOGW("sweep: open %{public}s failed: %{public}s",
+            sandboxBaseDir_.c_str(), strerror(errno));
+        return;
+    }
+
+    int removedCnt = 0;
+    struct dirent *entry = nullptr;
+    while ((entry = readdir(dir)) != nullptr) {
+        const std::string entryName = entry->d_name;
+        const std::string subPath = sandboxBaseDir_ + "/" + entryName;
+        if (entryName == "." || entryName == ".." || !IsDirectoryEntry(dirfd(dir), entry)) {
+            // A lock without its root is a launch inside its create window or a
+            // leftover; neither is safe to remove from here.
+            continue;
+        }
+        const std::string lockPath = subPath + SESSION_LOCK_SUFFIX;
+        if (access(lockPath.c_str(), F_OK) != 0) {
+            // No lock means no evidence the session is gone: a live session
+            // whose lock file was lost looks exactly like this. This protocol
+            // never leaves such a root behind, so it is foreign and left alone.
+            SANDBOX_LOGD("sweep: skip %{public}s, no session lock", subPath.c_str());
+            continue;
+        }
+
+        int probeFd = -1;
+        if (!ProbeDeadSession(subPath, lockPath, probeFd)) {
+            continue;
+        }
+        // A non-empty cgroup is the second liveness signal: the sandbox may
+        // outlive a killed monitor.
+        if (!RemoveStaleSessionCgroupAt(config_.currentUserId, config_.bundleName, entryName)) {
+            SANDBOX_LOGW("sweep: %{public}s still has cgroup members, skipped", subPath.c_str());
+            SANDBOX_FDSAN_CLOSE(probeFd, SANDBOX_FDSAN_SITE_SESSION_PROBE);
+            continue;
+        }
+        if (RetireDeadSession(subPath, lockPath, probeFd)) {
+            ++removedCnt;
+            SANDBOX_LOGI("sweep: removed stale sandbox %{public}s", subPath.c_str());
+        }
+    }
+    closedir(dir);
+    SANDBOX_LOGD("sweep: %{public}s done, removed %{public}d stale session(s)",
+        sandboxBaseDir_.c_str(), removedCnt);
+}
+
+/*
+ * ==================== Sandbox root and namespace ====================
+ *
+ * Enter the mount namespace and make the session root the pivot point.
+ */
+
 const std::string &SandboxManager::GetMountRootPath() const
 {
     return newRootPath_;
-}
-
-int SandboxManager::CreateNewRoot()
-{
-    int ret = SANDBOX_SUCCESS;
-    if (!config_.name.empty()) {
-        ret = CreateSandboxWithName(config_.name);
-    } else {
-        ret = CreateSandboxAutoName();
-    }
-    if (ret != SANDBOX_SUCCESS) {
-        return ret;
-    }
-
-    /*
-     * The sandbox directory is the view root: binds attach under it and
-     * pivot_root enters it directly. A "/" bind fills it with its source.
-     */
-    SANDBOX_LOGD("Created new root at %{public}s", newRootPath_.c_str());
-    return SANDBOX_SUCCESS;
 }
 
 int SandboxManager::UnshareNamespaces()
@@ -1531,7 +1908,7 @@ int SandboxManager::PivotRoot()
 }
 
 /*
- * ==================== Path helpers and cleanup ====================
+ * ========================== Path helpers ==========================
  */
 
 int SandboxManager::MountDir(const std::string &source, const std::string &target,
@@ -1602,22 +1979,114 @@ int SandboxManager::CreateDir(const std::string &path)
 }
 
 /*
- * Only ever delete a directory this manager created. RemoveAll is used for the
- * sandbox root, and a wrong path here would delete host data.
+ * ==================== Session cleanup ====================
  */
-static bool IsOwnedSandboxRoot(const std::string &path)
+
+// Only delete a directory this manager created; remove_all on a wrong path
+// would delete host data.
+bool SandboxManager::IsOwnedSandboxRoot(const std::string &path)
 {
-    const std::string prefix = std::string(SANDBOX_BASE_DIR) + "/";
+    /*
+     * remove_all runs as root, and "<base>/../.." passes a plain prefix check,
+     * so reject any path needing resolution first. A canonical path needs none,
+     * making the comparison below sufficient; symlinks are not followed.
+     */
+    if (!IsCanonicalAbsolutePath(path)) {
+        return false;
+    }
+    // The injected base may carry a trailing slash; compare on the normalised
+    // form so its derived paths still match.
+    std::string base = sandboxBaseDir_;
+    while (base.size() > 1 && base.back() == '/') {
+        base.pop_back();
+    }
+    const std::string prefix = base + "/";
     return path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0;
+}
+
+int SandboxManager::RemoveSandboxDirTree(const std::string &sandboxPath)
+{
+    // Every caller inherits the ownership check; a wrong path would delete host data.
+    if (!IsOwnedSandboxRoot(sandboxPath)) {
+        std::cerr << "Error: Refusing to delete non-sandbox path: " << sandboxPath << std::endl;
+        SANDBOX_LOGE("Refusing to delete non-sandbox path: %{public}s", sandboxPath.c_str());
+        return SANDBOX_ERR_PATH_INVALID;
+    }
+
+    struct stat st;
+    if (lstat(sandboxPath.c_str(), &st) != 0) {
+        if (errno == ENOENT) {
+            std::cerr << "Error: Sandbox directory does not exist: " << sandboxPath << std::endl;
+            SANDBOX_LOGE("Sandbox directory does not exist: %{public}s", sandboxPath.c_str());
+            return SANDBOX_ERR_PATH_INVALID;
+        }
+        std::cerr << "Error: Failed to stat sandbox directory " << sandboxPath <<
+                  ": " << strerror(errno) << std::endl;
+        SANDBOX_LOGE("Failed to stat sandbox directory %{public}s: %{public}s",
+            sandboxPath.c_str(), strerror(errno));
+        return SANDBOX_ERR_GENERIC;
+    }
+
+    if (!S_ISDIR(st.st_mode)) {
+        std::cerr << "Error: Sandbox path is not a directory: " << sandboxPath << std::endl;
+        SANDBOX_LOGE("Sandbox path is not a directory: %{public}s", sandboxPath.c_str());
+        return SANDBOX_ERR_PATH_INVALID;
+    }
+
+    SANDBOX_LOGD("removing sandbox tree %{public}s", sandboxPath.c_str());
+    // Unlink all symlinks under the sandbox directory before remove_all.
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(sandboxPath,
+             std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (it->is_symlink(ec) && !ec) {
+            unlink(it->path().c_str());
+        }
+    }
+    std::filesystem::remove_all(sandboxPath, ec);
+    if (ec) {
+        std::cerr << "Error: remove_all " << sandboxPath << " failed: " << ec.message() << std::endl;
+        SANDBOX_LOGE("remove_all %{public}s failed: %{public}s", sandboxPath.c_str(), ec.message().c_str());
+        return SANDBOX_ERR_GENERIC;
+    }
+
+    SANDBOX_LOGD("Deleted sandbox directory %{public}s", sandboxPath.c_str());
+    return SANDBOX_SUCCESS;
+}
+
+// Delete a session's root tree and then its lock; the lock only goes once the tree
+// is gone, so a pair that could not be removed stays sweepable.
+int SandboxManager::RemoveSessionPair(const std::string &rootPath, const std::string &lockPath)
+{
+    if (access(rootPath.c_str(), F_OK) == 0 && RemoveSandboxDirTree(rootPath) != SANDBOX_SUCCESS) {
+        SANDBOX_LOGW("failed to remove %{public}s, keeping its lock file for the next sweep",
+            rootPath.c_str());
+        return SANDBOX_ERR_GENERIC;
+    }
+    if (!lockPath.empty() && unlink(lockPath.c_str()) != 0 && errno != ENOENT) {
+        SANDBOX_LOGW("failed to remove lock file %{public}s: %{public}s",
+            lockPath.c_str(), strerror(errno));
+    }
+    return SANDBOX_SUCCESS;
 }
 
 void SandboxManager::Cleanup()
 {
     if (pivotRootDone_) {
-        SANDBOX_LOGD("Cleanup: pivot_root was performed, skip manual cleanup");
-        SANDBOX_LOGD("Cleanup: namespace will be cleaned up by kernel on process exit");
+        /*
+         * The view is not the host any more: the session root and its lock can
+         * no longer be named by path, and the kernel drops the namespace when
+         * the process exits. Cgroups outlive the namespace, so they are left to
+         * the next sweep together with the root.
+         */
+        SANDBOX_LOGD("Cleanup: pivot_root was performed, session root and cgroups left to the sweep");
         return;
     }
+
+    SANDBOX_LOGD("Cleanup: root=%{public}s mounts=%{public}zu",
+        newRootPath_.c_str(), mountTargets_.size());
+    // Remove cgroups before the root: afterwards the recorded paths are gone.
+    RemoveSessionCgroup();
 
     // Unmount mount targets in reverse creation order
     bool unmountedAll = true;
@@ -1630,17 +2099,17 @@ void SandboxManager::Cleanup()
     }
     mountTargets_.clear();
 
-    /*
-     * The sandbox root holds directories and symlinks now, so rmdir no longer
-     * enough. remove_all may only run once every mount is gone: descending into
-     * a still-mounted host tree would delete host data.
-     */
+    // remove_all may only run once every mount is gone: descending into a
+    // still-mounted host tree would delete host data.
     if (!newRootPath_.empty() && unmountedAll && IsOwnedSandboxRoot(newRootPath_)) {
-        std::error_code ec;
-        std::filesystem::remove_all(newRootPath_, ec);
-        if (ec) {
-            SANDBOX_LOGW("Cleanup: failed to remove %{public}s: %{public}s",
-                newRootPath_.c_str(), ec.message().c_str());
+        // The root and its lock are a pair: the lock goes with the root and is
+        // kept while the root survives.
+        const std::string lockPath = config_.name.empty() ? "" : GetSessionLockPath(config_.name);
+        if (RemoveSessionPair(newRootPath_, lockPath) != SANDBOX_SUCCESS) {
+            SANDBOX_LOGW("Cleanup: kept the lock file of %{public}s for the next sweep",
+                newRootPath_.c_str());
+        } else {
+            SANDBOX_LOGD("Cleanup: removed %{public}s and its lock", newRootPath_.c_str());
         }
     } else if (!newRootPath_.empty() && unmountedAll) {
         SANDBOX_LOGW("Cleanup: %{public}s is not a sandbox root, not removing",
