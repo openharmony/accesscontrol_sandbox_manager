@@ -20,20 +20,21 @@
 #include <string>
 #include <vector>
 
-#include "policy_info_manager.h"
+#include "policy_info.h"
 
 namespace OHOS {
 namespace AccessControl {
 namespace SandboxManager {
 
-// Forward declarations to avoid circular includes (used by later todos)
+// Forward declarations to avoid circular includes
 class SandboxManagerShare;
 class SandboxManagerMedia;
 
 /**
- * @brief Static utility class for validating and normalizing sandbox policy paths.
- *        Provides the foundation layer for the 3-layer validation refactor:
- *        Layer 1 (generic path), Layer 2 (share files), Layer 3 (MAC layer).
+ * @brief Static utility class for the sandbox policy param spec: path
+ *        normalization/validation and per-family mode checks. Enforced by
+ *        PolicyInfoManagerInterface before requests enter PolicyInfoManager;
+ *        block rules (bundleName / share map) stay inside PolicyInfoManager.
  */
 class SandboxParamValidator {
 public:
@@ -42,15 +43,71 @@ public:
      *
      * Performs the following checks in order:
      * 1. CheckEmbeddedNull - reject paths with embedded null bytes (before lexically_normal)
-     * 2. NormalizePath - resolve . and .. components via std::filesystem
-     * 3. Strict check - if normalized result differs from input path, reject (path must already be normalized)
-     * 4. Length check - reject empty or paths exceeding POLICY_PATH_LIMIT (4095)
-     * 5. Absolute path check - reject relative paths (must start with '/')
+     * 2. Backslash check - reject paths containing '\' (not allowed in sandbox policy paths)
+     * 3. TrimPath + NormalizePath - trailing '/' characters are trimmed internally
+     *    (any count, root "/" preserved), then '.' and '..' components are resolved
+     * 4. Strict check - reject any path whose normalized form differs from its
+     *    trimmed form (non-normalized paths: "..", ".", "//" in the middle, etc.)
+     * 5. Length check - reject empty or paths exceeding POLICY_PATH_LIMIT (4095)
+     * 6. Absolute path check - reject relative paths (must start with '/'); root "/" is allowed
      *
-     * @param path Input path to validate (must already be in normalized form).
+     * @param path Input path to validate (may carry trailing '/' characters;
+     *        they are trimmed internally).
      * @return SANDBOX_MANAGER_OK on success, SandboxRetType::INVALID_PATH on failure.
      */
     static int32_t ValidateGenericPath(const std::string& path);
+
+    /**
+     * @brief Trim trailing '/' characters from a policy path.
+     *
+     * Drops ALL trailing '/' characters (any count); the root path "/" is
+     * preserved as-is. This is the single normalization primitive for the
+     * trailing-slash rule of the path spec. ValidateGenericPath trims
+     * internally, so validation callers do not need to pre-trim; write
+     * boundaries (RDB storage, MAC dispatch in PolicyInfoManager) must
+     * normalize paths via TrimPath so only canonical forms are persisted.
+     *
+     * @param path Input path.
+     * @return Trimmed path string.
+     */
+    static std::string TrimPath(const std::string& path);
+
+    /**
+     * @brief Validate the path and mode of a policy (spec core).
+     *
+     * Combines ValidateGenericPath (trailing '/' trimmed internally),
+     * ValidateTempMode and the media-path mode restriction (a media path
+     * may only carry READ_MODE / WRITE_MODE). Returns the first failure.
+     *
+     * @param policy Policy to validate.
+     * @return SANDBOX_MANAGER_OK on success, SandboxRetType code on failure.
+     */
+    static int32_t ValidatePolicyInfo(const PolicyInfo& policy);
+
+    /**
+     * @brief Deny-policy variant: ValidateGenericPath + ValidateDenyMode +
+     * the media-path mode restriction.
+     *
+     * @param policy Deny policy to validate.
+     * @return SANDBOX_MANAGER_OK on success, SandboxRetType code on failure.
+     */
+    static int32_t ValidateDenyPolicyInfo(const PolicyInfo& policy);
+
+    /**
+     * @brief Query-family mode check: MatchPolicy / CheckPolicy / Start-StopAccessing
+     * accept lookup keys across the historical kernel mode range [READ_MODE,
+     * DENY_WRITE_MODE] (normal modes plus the classic deny bits); the deny
+     * extensions above DENY_WRITE are managed via the deny entries.
+     */
+    static int32_t ValidateCompatibleMode(uint64_t mode);
+    /**
+     * @brief Composite for query-family entries (MatchPolicy / CheckPolicy /
+     * Start-StopAccessing): ValidateGenericPath + ValidateCompatibleMode.
+     * Media-illegal modes are NOT rejected here - they flow into
+     * PolicyInfoManager, whose media handling keeps the historical
+     * whole-call error shape.
+     */
+    static int32_t ValidatePolicyInfoCompatible(const PolicyInfo& policy);
 
     /**
      * @brief Normalize a path using std::filesystem::path::lexically_normal().
@@ -108,123 +165,6 @@ public:
      * @return SANDBOX_MANAGER_OK on success, SandboxRetType::INVALID_MODE on failure.
      */
     static int32_t ValidateDenyMode(uint64_t mode);
-
-    /**
-     * @brief Validate basic path rules (migrated from CheckPathWithinRule).
-     *
-     * Implements the first block of path rule checks: ROOT_PATH rejection,
-     * whitelist for non-/storage/ paths, segment count check, currentUser
-     * check, and appdata prefix blocking (case-insensitive, GAP #5).
-     *
-     * @param path Normalized path to validate.
-     * @return SANDBOX_MANAGER_OK on pass, SandboxRetType::INVALID_PATH on fail.
-     */
-    static int32_t ValidateBasicPathRules(const std::string& path);
-
-    /**
-     * @brief Validate extended path rules (migrated from CheckPathWithinRule).
-     *
-     * Implements the second block of path rule checks: SELF_PATH bundleName
-     * check (requires bundleName non-empty and components.size() >
-     * MAX_CHECK_COM_NUM), and share map check under #ifdef NOT_RESIDENT.
-     *
-     * @param userID User ID for share map lookup.
-     * @param path Normalized path to validate.
-     * @param policy PolicyInfo with type and mode.
-     * @param bundleName Caller bundle name for SELF_PATH check.
-     * @return SANDBOX_MANAGER_OK on pass, SandboxRetType::INVALID_PATH on fail.
-     */
-    static int32_t ValidateExtendedPathRules(int32_t userID, const std::string& path,
-        const PolicyInfo& policy, const std::string& bundleName);
-
-    /**
-     * @brief Check if SELF_PATH components match bundleName (migrated from L1643-1665).
-     *
-     * @param components Split path components.
-     * @param bundleName Expected bundle name at position MAX_CHECK_COM_NUM.
-     * @return true if valid, false otherwise.
-     */
-    static bool CheckPathWithinBundleName(const std::vector<std::string>& components,
-        const std::string& bundleName);
-
-    /**
-     * @brief Check path against share map (migrated from L1714-1756).
-     *
-     * Active only under #ifdef NOT_RESIDENT. Splits path internally,
-     * checks appdata prefix, queries SandboxManagerShare for permission.
-     *
-     * @param userID User ID for share map lookup.
-     * @param path Path to check.
-     * @param policy PolicyInfo with mode for permission matching.
-     * @return true if allowed, false if blocked.
-     */
-    static bool CheckPathWithinShareMap(int32_t userID, const std::string& path,
-        const PolicyInfo& policy);
-
-    /**
-     * @brief Scenario validator for temporary policies (SetPolicy).
-     *
-     * Combines: ValidateGenericPath → ValidateTempMode → ValidateBasicPathRules
-     * → ValidateExtendedPathRules. No media split. userId and bundleName are
-     * sourced from setInfo.
-     *
-     * @param policy PolicyInfo with path, mode, type.
-     * @param setInfo SetInfo with bundleName, timestamp, userId.
-     * @return SANDBOX_MANAGER_OK on success, SandboxRetType::INVALID_PATH or INVALID_MODE on failure.
-     */
-    static int32_t ValidateTempPolicy(const PolicyInfo& policy, const SetInfo& setInfo);
-
-    /**
-     * @brief Scenario validator for policy activation (StartAccessingPolicy).
-     *
-     * Combines: ValidateGenericPath → ValidateTempMode → ValidateBasicPathRules
-     * → media split via SandboxManagerMedia::GetInstance().IsMediaPolicy().
-     *
-     * @param policy PolicyInfo with path, mode, type.
-     * @param isMediaPath Output: true if path is a media path.
-     * @return SANDBOX_MANAGER_OK on success, SandboxRetType::INVALID_PATH or INVALID_MODE on failure.
-     */
-    static int32_t ValidateActivationPolicy(const PolicyInfo& policy, bool& isMediaPath);
-
-    /**
-     * @brief Check share permission against requested mode (migrated from anonymous namespace).
-     *
-     * Compares the share permission returned by SandboxManagerShare::FindPermission
-     * with the requested mode. SHARE_BUNDLE_UNSET allows the access; SHARE_PATH_UNSET
-     * or a mode mismatch denies it. Always emits a share config audit log entry.
-     *
-     * @param permission Share permission value (or SHARE_BUNDLE_UNSET / SHARE_PATH_UNSET).
-     * @param mode Requested OperateMode bitmask.
-     * @param path Masked path for audit logging.
-     * @param bundleName Bundle name for audit logging.
-     * @return true if access is allowed, false otherwise.
-     */
-    static bool CheckShareMode(uint32_t permission, uint32_t mode, const std::string &path,
-        const std::string &bundleName);
-
-    /**
-     * @brief Strip the "+clone-N+" prefix from a bundle name (migrated from anonymous namespace).
-     *
-     * If bundleName starts with "+clone-" and contains a terminating '+',
-     * returns the substring after the terminating '+'. Otherwise returns the
-     * input unchanged.
-     *
-     * @param bundleName Input bundle name, possibly with clone prefix.
-     * @return Bundle name with clone prefix removed (if pattern matched).
-     */
-    static std::string RemoveClonePrefix(const std::string &bundleName);
-
-    /**
-     * @brief Build a masked path for audit logging (migrated from anonymous namespace).
-     *
-     * Returns "invalid_path" when the component count is too small (<= SUB_PATH_SEGMENT).
-     * Otherwise builds "***<el>/<base>/<bundle>/<sub3>*" masking all but the first 3
-     * characters of the sub-path segment.
-     *
-     * @param components Split path components (output of SplitPath).
-     * @return Masked path string suitable for audit logs.
-     */
-    static std::string GenerateMaskedPath(const std::vector<std::string> &components);
 };
 
 } // namespace SandboxManager

@@ -350,31 +350,31 @@ HWTEST_F(SandboxManagerKitTest, GetPersistPolicy001, TestSize.Level0)
     };
     std::vector<PolicyInfo> policy;
     policy.emplace_back(info);
-    
+
     uint64_t policyFlag = 1;
     std::vector<uint32_t> setResult;
-    
+
     // Set policy to MAC layer
     ASSERT_EQ(SANDBOX_MANAGER_OK, SandboxManagerKit::SetPolicy(g_mockToken, policy, policyFlag, setResult));
     ASSERT_EQ(1, setResult.size());
     EXPECT_EQ(OPERATE_SUCCESSFULLY, setResult[0]);
-    
+
     // Persist policy to database
     std::vector<uint32_t> persistResult;
     ASSERT_EQ(SANDBOX_MANAGER_OK, SandboxManagerKit::PersistPolicy(policy, persistResult));
     ASSERT_EQ(1, persistResult.size());
     EXPECT_EQ(OPERATE_SUCCESSFULLY, persistResult[0]);
-    
+
     // Step 2: Get persisted policy
     std::vector<PolicyInfo> policies;
     int32_t ret = SandboxManagerKit::GetPersistPolicy(g_mockToken, policies);
-    
+
     // Verify the result
     ASSERT_EQ(SANDBOX_MANAGER_OK, ret);
     ASSERT_EQ(1, policies.size());
     EXPECT_EQ(info.path, policies[0].path);
     EXPECT_EQ(info.mode, policies[0].mode);
-    
+
     // Step 3: Clean up - unpersist the policy
     std::vector<uint32_t> unPersistResult;
     ASSERT_EQ(SANDBOX_MANAGER_OK, SandboxManagerKit::UnPersistPolicy(policy, unPersistResult));
@@ -2164,7 +2164,7 @@ HWTEST_F(SandboxManagerKitTest, CheckPolicyTest015, TestSize.Level0)
 
 /**
  * @tc.name: CheckPolicyTest016
- * @tc.desc: path without '/', kernel fault, sandbox_1200
+ * @tc.desc: path without '/', rejected by unified validation, sandbox_1200
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -2181,7 +2181,7 @@ HWTEST_F(SandboxManagerKitTest, CheckPolicyTest016, TestSize.Level0)
     policys.emplace_back(std::move(infoDir));
     ASSERT_EQ(SANDBOX_MANAGER_OK, SandboxManagerKit::SetPolicy(g_mockToken, policys, policyFlag, setResult));
     ASSERT_EQ(1, setResult.size());
-    EXPECT_EQ(POLICY_MAC_FAIL, setResult[0]);
+    EXPECT_EQ(INVALID_PATH, setResult[0]);
 }
 
 #ifdef DEC_SUPPORT_DENY_DELETE_RENAME
@@ -3758,7 +3758,7 @@ HWTEST_F(SandboxManagerKitTest, SetPolicyByBundleNameTest002, TestSize.Level0)
     ASSERT_EQ(3, policyResult.size());
     EXPECT_EQ(INVALID_MODE, policyResult[0]);
     EXPECT_EQ(INVALID_MODE, policyResult[1]);
-    EXPECT_EQ(POLICY_MAC_FAIL, policyResult[2]);
+    EXPECT_EQ(INVALID_PATH, policyResult[2]);
 
     ASSERT_EQ(INVALID_PARAMTER, SandboxManagerKit::SetPolicyByBundleName(bundleName, 1,
         policy, policyFlag, policyResult));
@@ -4508,10 +4508,10 @@ HWTEST_F(SandboxManagerKitTest, UnPersistPolicyByTokenId001, TestSize.Level0)
     };
     std::vector<PolicyInfo> policy;
     policy.emplace_back(info);
-    
+
     uint64_t policyFlag = 1;
     std::vector<uint32_t> setResult;
-    
+
     // Set policy to MAC layer
     ASSERT_EQ(SANDBOX_MANAGER_OK, SandboxManagerKit::SetPolicy(g_mockToken, policy, policyFlag, setResult));
     ASSERT_EQ(1, setResult.size());

@@ -1952,42 +1952,6 @@ HWTEST_F(PolicyInfoManagerTest, PolicyInfoManagerTest012, TestSize.Level0)
     original = mockMacAdapter;
 }
 
-/**
- * @tc.name: PolicyInfoManagerBatchRawDataTest001
- * @tc.desc: Test raw-data batch processing across multiple non-persist batches
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(PolicyInfoManagerTest, PolicyInfoManagerBatchRawDataTest001, TestSize.Level0)
-{
-    std::vector<PolicyInfo> policy;
-    for (uint32_t index = 0; index < NON_PERSIST_POLICY_BATCH_SIZE + 1; ++index) {
-        PolicyInfo info;
-        info.path = "/data/log/" + std::to_string(index);
-        info.mode = OperateMode::READ_MODE;
-        policy.emplace_back(info);
-    }
-    PolicyVecRawData rawData;
-    ASSERT_EQ(SANDBOX_MANAGER_OK, rawData.Marshalling(policy));
-
-    std::vector<uint32_t> setResult;
-    SetInfo setInfo;
-    setInfo.userId = 0;
-    EXPECT_EQ(SANDBOX_MANAGER_OK,
-        PolicyInfoManager::GetInstance().SetPolicy(selfTokenId_, rawData, 0, setResult, setInfo));
-    ASSERT_EQ(policy.size(), setResult.size());
-    for (const auto &item : setResult) {
-        EXPECT_EQ(SandboxRetType::OPERATE_SUCCESSFULLY, item);
-    }
-
-    std::vector<bool> checkResult;
-    EXPECT_EQ(SANDBOX_MANAGER_OK, PolicyInfoManager::GetInstance().CheckPolicy(selfTokenId_, rawData, checkResult));
-    ASSERT_EQ(policy.size(), checkResult.size());
-    for (bool item : checkResult) {
-        EXPECT_TRUE(item);
-    }
-}
-
 #ifdef NOT_RESIDENT
 HWTEST_F(PolicyInfoManagerTest, ShareTest001, TestSize.Level0)
 {

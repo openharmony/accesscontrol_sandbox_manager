@@ -26,6 +26,8 @@
 #include "cJSON.h"
 #include "config_policy_utils.h"
 #include "sandbox_manager_err_code.h"
+#include "policy_group.h"
+#include "sandbox_param_validator.h"
 #include "sandbox_manager_log.h"
 
 namespace OHOS {
@@ -392,13 +394,43 @@ int32_t MacAdapter::SetPolicyToMac(const std::vector<PolicyInfo> &policy, std::v
 int32_t MacAdapter::SetSandboxPolicy(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
     MacParams &macParams)
 {
-    return SetPolicyToMac(policy, result, macParams, SET_POLICY_CMD);
+    return SetValidatedPolicyToMac(policy, result, macParams, SET_POLICY_CMD);
 }
 
 int32_t MacAdapter::SetDenyPolicy(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
     MacParams &macParams)
 {
-    return SetPolicyToMac(policy, result, macParams, DENY_DEC_RULE_CMD);
+    return SetValidatedPolicyToMac(policy, result, macParams, DENY_DEC_RULE_CMD);
+}
+
+// Defense-in-depth: the path spec is already enforced by PolicyInfoManager before dispatch;
+// this final gate re-checks the path format and drops anything invalid before the kernel
+// ioctl, so no code path can bypass the validation with an ill-formed path
+int32_t MacAdapter::SetValidatedPolicyToMac(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
+    MacParams &macParams, int32_t cmd)
+{
+    if (fd_ < 0) {
+        SANDBOXMANAGER_LOG_ERROR(LABEL, "Not init yet.");
+        return SANDBOX_MANAGER_MAC_NOT_INIT;
+    }
+    PolicyGroup validGroup;
+    for (size_t i = 0; i < policy.size(); ++i) {
+        if (SandboxParamValidator::ValidateGenericPath(policy[i].path) != SANDBOX_MANAGER_OK) {
+            std::string maskedPath = SandboxManagerLog::MaskRealPath(policy[i].path);
+            SANDBOXMANAGER_LOG_ERROR(LABEL, "Path rejected by MAC defense check: %{public}s", maskedPath.c_str());
+            result[i] = static_cast<uint32_t>(SandboxRetType::INVALID_PATH);
+            continue;
+        }
+        validGroup.Push(i, policy[i]);
+    }
+    if (validGroup.IsEmpty()) {
+        return SANDBOX_MANAGER_OK;
+    }
+    int32_t ret = SetPolicyToMac(validGroup.policies, validGroup.results, macParams, cmd);
+    if (ret == SANDBOX_MANAGER_OK) {
+        validGroup.ScatterInto(result);
+    }
+    return ret;
 }
 
 int32_t MacAdapter::SetUgcRule(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,

@@ -170,14 +170,6 @@ void PolicyInfoManager::RemoveResultByUserIdAndPrefix(std::vector<GenericValues>
 
 int32_t PolicyInfoManager::CleanPolicyByUserId(uint32_t userId, const std::vector<std::string> &filePathList)
 {
-    // [Restored validation check] Report invalid paths before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < filePathList.size(); ++i) {
-        int32_t validRet = SandboxParamValidator::ValidateGenericPath(filePathList[i]);
-        if (validRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("CleanPolicyByUserId", 0, validRet,
-                filePathList[i], 0);
-        }
-    }
     SANDBOXMANAGER_LOG_INFO(LABEL, "clean policy by userId:%{public}d", userId);
     std::vector<std::string> filePathListTmp;
     PolicyTrie trieTree;
@@ -351,7 +343,7 @@ int32_t PolicyInfoManager::AddNormalPolicy(const uint32_t tokenId, const std::ve
     return SANDBOX_MANAGER_OK;
 }
 
-uint32_t PolicyInfoManager::FilterValidPolicyInBatch(const std::vector<PolicyInfo> &policies,
+uint32_t PolicyInfoManager::CollectValidPersistPolicies(const std::vector<PolicyInfo> &policies,
     std::vector<uint32_t> &results, std::vector<size_t> &passIndexes, std::vector<size_t> &mediaIndexes)
 {
     size_t policySize = policies.size();
@@ -371,7 +363,7 @@ uint32_t PolicyInfoManager::FilterValidPolicyInBatch(const std::vector<PolicyInf
     return policySize - passIndexes.size() - mediaIndexes.size();
 }
 
-uint32_t PolicyInfoManager::FilterValidPolicy(const std::vector<PolicyInfo> &policies,
+uint32_t PolicyInfoManager::CollectValidUserGrantPolicies(const std::vector<PolicyInfo> &policies,
     std::vector<uint32_t> &results, std::vector<PolicyInfo> &validPolicies)
 {
     size_t policySize = policies.size();
@@ -707,23 +699,9 @@ int32_t PolicyInfoManager::RemoveNormalPolicy(const uint32_t tokenId, const std:
     return SANDBOX_MANAGER_OK;
 }
 
-
 int32_t PolicyInfoManager::RemovePolicy(
     const uint32_t tokenId, const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result)
 {
-    // [Restored validation check] Report invalid persist policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t pathRet = SandboxParamValidator::ValidateGenericPath(policy[i].path);
-        if (pathRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("RemovePolicy", tokenId, pathRet,
-                policy[i].path, policy[i].mode);
-        }
-        int32_t modeRet = SandboxParamValidator::ValidateTempMode(policy[i].mode);
-        if (modeRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("RemovePolicy", tokenId, modeRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     if (!macAdapter_.IsMacSupport()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "Mac not enable, default success.");
         result.resize(policy.size(), SandboxRetType::OPERATE_SUCCESSFULLY);
@@ -825,14 +803,6 @@ int32_t PolicyInfoManager::SetPolicyInner(std::vector<PolicyInfo> &validPolicies
 int32_t PolicyInfoManager::SetPolicy(uint32_t tokenId, const std::vector<PolicyInfo> &policy, uint64_t policyFlag,
                                      std::vector<uint32_t> &result, const SetInfo &setInfo)
 {
-    // [Restored validation check] Report invalid temp policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t validRet = SandboxParamValidator::ValidateTempPolicy(policy[i], setInfo);
-        if (validRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("SetPolicy", tokenId, validRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     int32_t userId = setInfo.userId;
     size_t policySize = policy.size();
     if (!macAdapter_.IsMacSupport()) {
@@ -869,184 +839,9 @@ int32_t PolicyInfoManager::SetPolicy(uint32_t tokenId, const std::vector<PolicyI
     return SetPolicyInner(validPolicies, validIndex, macParams, result, info);
 }
 
-// Template helper for batch processing with PolicyVecRawData
-// Handles batch reading, result aggregation, and delegation to vector-based overloads
-template<typename Func, typename ResultType>
-int32_t PolicyInfoManager::ProcessPolicyBatch(
-    const PolicyVecRawData &policyRawData,
-    std::vector<ResultType> &result,
-    Func&& processFunc,
-    uint32_t batchSize,
-    ResultType defaultValue)
-{
-    PolicyVecBatchReader reader(policyRawData);
-    if (!reader.IsValid()) {
-        LOGE_WITH_REPORT(LABEL, "PolicyVecBatchReader initialization failed");
-        return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
-    }
-
-    uint32_t policyCount = reader.GetPolicyCount();
-    if (policyCount == 0) {
-        LOGE_WITH_REPORT(LABEL, "Policy count is zero");
-        return INVALID_PARAMTER;
-    }
-
-    uint32_t finalBatchSize = CalculateBatchSize(policyCount, batchSize);
-    uint32_t globalIndex = 0;
-    result.resize(policyCount, defaultValue);
-
-    while (globalIndex < policyCount) {
-        uint32_t currentBatchSize = std::min(finalBatchSize, policyCount - globalIndex);
-        std::vector<PolicyInfo> batchPolicies;
-
-        int32_t ret = reader.ReadNextBatch(currentBatchSize, batchPolicies);
-        if (ret != SANDBOX_MANAGER_OK) {
-            SANDBOXMANAGER_LOG_ERROR(LABEL, "ReadNextBatch failed at index %{public}u", globalIndex);
-            return ret;
-        }
-
-        std::vector<ResultType> batchResult;
-        ret = processFunc(batchPolicies, batchResult);
-        if (ret != SANDBOX_MANAGER_OK) {
-            SANDBOXMANAGER_LOG_ERROR(LABEL, "Batch processing failed at index %{public}u", globalIndex);
-            return ret;
-        }
-
-        for (size_t i = 0; i < batchResult.size(); ++i) {
-            result[globalIndex + i] = batchResult[i];
-        }
-
-        globalIndex += currentBatchSize;
-    }
-
-    return SANDBOX_MANAGER_OK;
-}
-
-uint32_t PolicyInfoManager::CalculateBatchSize(uint32_t policyCount, uint32_t batchSize)
-{
-    if (batchSize == 0) {
-        return 1;
-    }
-    if (policyCount <= batchSize) {
-        return policyCount;
-    }
-
-    uint32_t dynamicBatchSize = policyCount >> MAX_BATCH_COUNT_SHIFT;
-    if ((policyCount & (MAX_BATCH_COUNT - 1)) != 0) {
-        ++dynamicBatchSize;
-    }
-
-    return std::max(batchSize, dynamicBatchSize);
-}
-
-// Batch processing version - processes policies in batches to minimize memory footprint
-// Delegates to the original SetPolicy(vector<PolicyInfo>) for each batch
-int32_t PolicyInfoManager::SetPolicy(uint32_t tokenId, const PolicyVecRawData &policyRawData, uint64_t policyFlag,
-                                     std::vector<uint32_t> &result, const SetInfo &setInfo)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId, policyFlag, setInfo](const std::vector<PolicyInfo>& policies,
-            std::vector<uint32_t>& batchResult) {
-            return SetPolicy(tokenId, policies, policyFlag, batchResult, setInfo);
-        }, NON_PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-// Batch processing version - delegates to original AddPolicy for each batch
-int32_t PolicyInfoManager::AddPolicy(const uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &result, const uint32_t flag)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId, flag](const std::vector<PolicyInfo>& policies,
-            std::vector<uint32_t>& batchResult) {
-            return AddPolicy(tokenId, policies, batchResult, flag);
-        }, PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-/*
- * Batch processing version - delegates to original RemovePolicy for each batch
- *
- * There is a subtle issue here. Before batching the requests, there is a consistent existence check before actually
- * deleting the entries from database. If there are duplicated policies falling into different batches, the former
- * batch would delete the record, and the latter batch would get a POLICY_HAS_NOT_BEEN_PERSISTED as result.
- * But since the persist policy batch is set to 200000, and the current upper limit is 500, this issue is invisible.
- */
-int32_t PolicyInfoManager::RemovePolicy(const uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &result)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId](const std::vector<PolicyInfo>& policies, std::vector<uint32_t>& batchResult) {
-            return RemovePolicy(tokenId, policies, batchResult);
-        }, PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-// Batch processing version - delegates to original SetDenyPolicy for each batch
-int32_t PolicyInfoManager::SetDenyPolicy(uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &result, int32_t userId)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId, userId](const std::vector<PolicyInfo>& policies,
-            std::vector<uint32_t>& batchResult) {
-            return SetDenyPolicy(tokenId, policies, batchResult, userId);
-        }, NON_PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-// Batch processing version - delegates to original CheckPolicy for each batch
-int32_t PolicyInfoManager::CheckPolicy(uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<bool> &result)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId](const std::vector<PolicyInfo>& policies, std::vector<bool>& batchResult) {
-            return CheckPolicy(tokenId, policies, batchResult);
-        }, NON_PERSIST_POLICY_BATCH_SIZE, false);
-}
-
-// Batch processing version - delegates to original MatchPolicy for each batch
-int32_t PolicyInfoManager::MatchPolicy(const uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &result)
-{
-    return ProcessPolicyBatch(policyRawData, result,
-        [this, tokenId](const std::vector<PolicyInfo>& policies, std::vector<uint32_t>& batchResult) {
-            return MatchPolicy(tokenId, policies, batchResult);
-        }, PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-// Batch processing version - delegates to original StartAccessingPolicy for each batch
-int32_t PolicyInfoManager::StartAccessingPolicy(const uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &results, int32_t userId, uint64_t timestamp)
-{
-    return ProcessPolicyBatch(policyRawData, results,
-        [this, tokenId, timestamp, userId](const std::vector<PolicyInfo>& policies,
-            std::vector<uint32_t>& batchResult) {
-            return StartAccessingPolicy(tokenId, policies, batchResult, userId, timestamp);
-        }, PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
-// Batch processing version - delegates to original StopAccessingPolicy for each batch
-int32_t PolicyInfoManager::StopAccessingPolicy(const uint32_t tokenId, const PolicyVecRawData &policyRawData,
-    std::vector<uint32_t> &results)
-{
-    return ProcessPolicyBatch(policyRawData, results,
-        [this, tokenId](const std::vector<PolicyInfo>& policies, std::vector<uint32_t>& batchResult) {
-            return StopAccessingPolicy(tokenId, policies, batchResult);
-        }, PERSIST_POLICY_BATCH_SIZE, (uint32_t)INVALID_PATH);
-}
-
 int32_t PolicyInfoManager::SetDenyPolicy(uint32_t tokenId, const std::vector<PolicyInfo> &policy,
     std::vector<uint32_t> &result, int32_t userId)
 {
-    // [Restored validation check] Report invalid deny policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t pathRet = SandboxParamValidator::ValidateGenericPath(policy[i].path);
-        if (pathRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("SetDenyPolicy", tokenId, pathRet,
-                policy[i].path, policy[i].mode);
-        }
-        int32_t modeRet = SandboxParamValidator::ValidateDenyMode(policy[i].mode);
-        if (modeRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("SetDenyPolicy", tokenId, modeRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     size_t policySize = policy.size();
     if (!macAdapter_.IsMacSupport()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "Mac not enable, default success.");
@@ -1082,12 +877,6 @@ int32_t PolicyInfoManager::SetDenyPolicy(uint32_t tokenId, const std::vector<Pol
 
 int32_t PolicyInfoManager::UnSetPolicy(uint32_t tokenId, const PolicyInfo &policy)
 {
-    // [Restored validation check] Report invalid temp mode before proceeding (report-only, no short-circuit).
-    int32_t validRet = SandboxParamValidator::ValidateTempMode(policy.mode);
-    if (validRet != SANDBOX_MANAGER_OK) {
-        SandboxManagerDfxHelper::WriteValidationFailure("UnSetPolicy", tokenId, validRet,
-            policy.path, policy.mode);
-    }
     if (!macAdapter_.IsMacSupport()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "Mac not enable, default success.");
         return SANDBOX_MANAGER_OK;
@@ -1117,14 +906,6 @@ int32_t PolicyInfoManager::UnSetPolicy(uint32_t tokenId, const PolicyInfo &polic
 int32_t PolicyInfoManager::UnSetPolicy(uint32_t tokenId, const std::vector<PolicyInfo> &policies,
     std::vector<uint32_t> &result)
 {
-    // [Restored validation check] Report invalid temp modes before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policies.size(); ++i) {
-        int32_t validRet = SandboxParamValidator::ValidateTempMode(policies[i].mode);
-        if (validRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("UnSetPolicyBatch", tokenId, validRet,
-                policies[i].path, policies[i].mode);
-        }
-    }
     size_t policySize = policies.size();
 
     if (!macAdapter_.IsMacSupport()) {
@@ -1183,12 +964,6 @@ int32_t PolicyInfoManager::UnSetPolicy(uint32_t tokenId, const std::vector<Polic
 
 int32_t PolicyInfoManager::UnSetDenyPolicy(uint32_t tokenId, const PolicyInfo &policy)
 {
-    // [Restored validation check] Report invalid deny mode before proceeding (report-only, no short-circuit).
-    int32_t validRet = SandboxParamValidator::ValidateDenyMode(policy.mode);
-    if (validRet != SANDBOX_MANAGER_OK) {
-        SandboxManagerDfxHelper::WriteValidationFailure("UnSetDenyPolicy", tokenId, validRet,
-            policy.path, policy.mode);
-    }
     if (!macAdapter_.IsMacSupport()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "Mac not enable, default success.");
         return SANDBOX_MANAGER_OK;
@@ -1213,19 +988,6 @@ int32_t PolicyInfoManager::UnSetDenyPolicy(uint32_t tokenId, const PolicyInfo &p
 int32_t PolicyInfoManager::CheckPolicy(uint32_t tokenId, const std::vector<PolicyInfo> &policy,
                                        std::vector<bool> &result)
 {
-    // [Restored validation check] Report invalid policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t pathRet = SandboxParamValidator::ValidateGenericPath(policy[i].path);
-        if (pathRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("CheckPolicy", tokenId, pathRet,
-                policy[i].path, policy[i].mode);
-        }
-        int32_t modeRet = SandboxParamValidator::ValidateTempMode(policy[i].mode);
-        if (modeRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("CheckPolicy", tokenId, modeRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     if (!macAdapter_.IsMacSupport()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "Mac not enable, default success.");
         result.resize(policy.size(), true);
@@ -1976,25 +1738,12 @@ int32_t PolicyInfoManager::CheckPathIsBlocked(int32_t userID, const PolicyInfo &
 int32_t PolicyInfoManager::AddPolicy(const uint32_t tokenId, const std::vector<PolicyInfo> &policy,
     std::vector<uint32_t> &results, const uint32_t flag)
 {
-    // [Restored validation check] Report invalid persist policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t pathRet = SandboxParamValidator::ValidateGenericPath(policy[i].path);
-        if (pathRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("AddPolicy", tokenId, pathRet,
-                policy[i].path, policy[i].mode);
-        }
-        int32_t modeRet = SandboxParamValidator::ValidateTempMode(policy[i].mode);
-        if (modeRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("AddPolicy", tokenId, modeRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     size_t policySize = policy.size();
     results.resize(policySize);
     // check validity
     std::vector<size_t> queryPolicyIndex;
     std::vector<size_t> mediaPolicyIndex;
-    uint32_t invalidNum = FilterValidPolicyInBatch(policy, results, queryPolicyIndex, mediaPolicyIndex);
+    uint32_t invalidNum = CollectValidPersistPolicies(policy, results, queryPolicyIndex, mediaPolicyIndex);
 
     int32_t ret;
     if (!mediaPolicyIndex.empty()) {
@@ -2071,15 +1820,6 @@ int32_t PolicyInfoManager::StartAccessingPolicy(
     const uint32_t tokenId, const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &results, int32_t userId,
     uint64_t timestamp)
 {
-    // [Restored validation check] Report invalid activation policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        bool isMediaPath = false;
-        int32_t validRet = SandboxParamValidator::ValidateActivationPolicy(policy[i], isMediaPath);
-        if (validRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("StartAccessingPolicy", tokenId, validRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     size_t policySize = policy.size();
     results.resize(policySize);
 
@@ -2111,15 +1851,6 @@ int32_t PolicyInfoManager::StartAccessingPolicy(
 int32_t PolicyInfoManager::StopAccessingPolicy(
     const uint32_t tokenId, const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &results)
 {
-    // [Restored validation check] Report invalid activation policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        bool isMediaPath = false;
-        int32_t validRet = SandboxParamValidator::ValidateActivationPolicy(policy[i], isMediaPath);
-        if (validRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("StopAccessingPolicy", tokenId, validRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     size_t policySize = policy.size();
     results.resize(policySize);
 
@@ -2152,19 +1883,6 @@ int32_t PolicyInfoManager::StopAccessingPolicy(
 int32_t PolicyInfoManager::MatchPolicy(
     const uint32_t tokenId, const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &results)
 {
-    // [Restored validation check] Report invalid policies before proceeding (report-only, no short-circuit).
-    for (size_t i = 0; i < policy.size(); ++i) {
-        int32_t pathRet = SandboxParamValidator::ValidateGenericPath(policy[i].path);
-        if (pathRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("MatchPolicy", tokenId, pathRet,
-                policy[i].path, policy[i].mode);
-        }
-        int32_t modeRet = SandboxParamValidator::ValidateTempMode(policy[i].mode);
-        if (modeRet != SANDBOX_MANAGER_OK) {
-            SandboxManagerDfxHelper::WriteValidationFailure("MatchPolicy", tokenId, modeRet,
-                policy[i].path, policy[i].mode);
-        }
-    }
     size_t policySize = policy.size();
     if (results.size() != policySize) {
         results.resize(policySize);
@@ -2413,7 +2131,7 @@ int32_t PolicyInfoManager::GrantPermissionByUser(const uint32_t tokenId, const s
 {
     std::vector<PolicyInfo> validPolicies;
     std::vector<uint32_t> results;
-    FilterValidPolicy(policies, results, validPolicies);
+    CollectValidUserGrantPolicies(policies, results, validPolicies);
     if (validPolicies.empty()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "GrantPermissionByUser: no valid policies after filtering");
         return SANDBOX_MANAGER_OK;
@@ -2474,7 +2192,7 @@ int32_t PolicyInfoManager::RevokePermissionByUser(const uint32_t tokenId, const 
 
     std::vector<PolicyInfo> validPolicies;
     std::vector<uint32_t> results;
-    FilterValidPolicy(policies, results, validPolicies);
+    CollectValidUserGrantPolicies(policies, results, validPolicies);
     if (validPolicies.empty()) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "RevokePermissionByUser: no valid policies after filtering");
         return SANDBOX_MANAGER_OK;

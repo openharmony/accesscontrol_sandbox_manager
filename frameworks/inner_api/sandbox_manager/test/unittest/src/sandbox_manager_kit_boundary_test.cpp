@@ -34,6 +34,7 @@
 #include "sandbox_manager_kit.h"
 #include "sandbox_test_common.h"
 #include "token_setproc.h"
+#include "sandbox_manager_kit_permission_test.h"
 
 #define HM_DEC_IOCTL_BASE 's'
 #define HM_DENY_POLICY_ID 6
@@ -971,6 +972,36 @@ HWTEST_F(SandboxManagerKitBoundaryTest, GetStatusByPermissionBoundary001, TestSi
     EXPECT_LE(ret, SANDBOX_MANAGER_NOT_SYS_APP);
     EXPECT_TRUE(result.empty());
 }
+/**
+ * @tc.name: GrantPermissionByUserTest011
+ * @tc.desc: GrantPermissionByUser with double trailing slash path, stripped at IPC entry and granted.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxManagerKitPermissionTest, GrantPermissionByUserTest011, TestSize.Level0)
+{
+    uint32_t tokenId = 60017;
+    std::vector<PolicyInfo> cleanupPolicies = {
+        {"/storage/Users/currentUser/Music", OperateMode::READ_MODE},
+    };
+    SandboxManagerKit::RevokePermissionByUser(tokenId, cleanupPolicies);
+
+    std::vector<PolicyInfo> policies = {
+        {"/storage/Users/currentUser/Music//", OperateMode::READ_MODE},
+    };
+    int32_t ret = SandboxManagerKit::GrantPermissionByUser(tokenId, policies);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+
+    std::vector<uint32_t> tokenIdList = {tokenId};
+    std::vector<PermissionStatusInfo> result;
+    ret = SandboxManagerKit::GetStatusByPermission(tokenIdList, result);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+    ASSERT_EQ(1u, result.size());
+    // trailing slashes are dropped at the IPC entry: stored path is clean
+    EXPECT_EQ(std::string("/storage/Users/currentUser/Music"), result[0].policyInfo.path);
+    EXPECT_EQ(static_cast<int32_t>(UGC_PERMISSION_GRANTED), result[0].grantStatus);
+}
+
 } //SandboxManager
 } //AccessControl
 } // OHOS
