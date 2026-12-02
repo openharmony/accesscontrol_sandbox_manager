@@ -21,6 +21,7 @@
 #include <charconv>
 #include <climits>
 #include <cstdlib>
+#include <utility>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -44,6 +45,10 @@ constexpr char OCTAL_DIGIT_FIRST = '0';
 constexpr char OCTAL_DIGIT_LAST = '7';
 constexpr unsigned int OCTAL_BASE = 8;
 constexpr unsigned int ESCAPED_BYTE_MAX = 0xFF;
+
+constexpr std::string_view STATUS_GROUPS_KEY = "Groups:";
+constexpr size_t MAX_STATUS_GROUPS = 65536;
+constexpr uint64_t INVALID_GID = static_cast<gid_t>(-1);
 } // namespace
 
 bool IsPcMode(bool defaultValue)
@@ -59,6 +64,46 @@ bool ParseDecimalU64(std::string_view text, uint64_t &value)
     // there is nothing to screen out first - "-1" is rejected, not wrapped.
     const std::from_chars_result result = std::from_chars(first, last, value);
     return result.ec == std::errc() && result.ptr == last;
+}
+
+bool ParseStatusGroups(const std::string &status, std::vector<gid_t> &groups)
+{
+    size_t lineStart = 0;
+    while (lineStart < status.size()) {
+        size_t lineEnd = status.find('\n', lineStart);
+        if (lineEnd == std::string::npos) {
+            lineEnd = status.size();
+        }
+        std::string_view line(status.data() + lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
+        if (line.substr(0, STATUS_GROUPS_KEY.size()) != STATUS_GROUPS_KEY) {
+            continue;
+        }
+
+        std::vector<gid_t> parsed;
+        size_t pos = STATUS_GROUPS_KEY.size();
+        while (pos < line.size()) {
+            if (line[pos] == ' ' || line[pos] == '\t') {
+                pos++;
+                continue;
+            }
+            size_t end = line.find_first_of(" \t", pos);
+            if (end == std::string_view::npos) {
+                end = line.size();
+            }
+            uint64_t value = 0;
+            if (!ParseDecimalU64(line.substr(pos, end - pos), value) ||
+                value >= INVALID_GID ||
+                parsed.size() >= MAX_STATUS_GROUPS) {
+                return false;
+            }
+            parsed.push_back(static_cast<gid_t>(value));
+            pos = end;
+        }
+        groups = std::move(parsed);
+        return true;
+    }
+    return false;
 }
 
 // Helper function to resolve the absolute path securely.

@@ -80,6 +80,9 @@ constexpr uint32_t RANDOM_NAME_MODULUS = 1000000;
 // Namespace path buffer size
 constexpr size_t NS_PATH_BUF_SIZE = 256;
 
+// /proc/<pid>/status read chunk size
+constexpr size_t PROC_STATUS_READ_CHUNK = 1024;
+
 /*
  * ============================== Mount plan ==============================
  *
@@ -1182,7 +1185,46 @@ static int SetReadProcGroup(void)
     return SANDBOX_SUCCESS;
 }
 
-static int OpenCallerMountNamespace(pid_t callerPid, uid_t uid, gid_t gid, int &nsFd)
+// Read through the verified procFd so a reused pid cannot supply the groups.
+static int ReadCallerGroups(int procFd, pid_t callerPid, std::vector<gid_t> &groups)
+{
+    int fd = openat(procFd, "status", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        std::cerr << "Error: Failed to open status for pid " <<
+                  callerPid << ": " << strerror(errno) << std::endl;
+        SANDBOX_LOGE("Failed to open status for pid %{public}d: %{public}s",
+            callerPid, strerror(errno));
+        return SANDBOX_ERR_NS_FAILED;
+    }
+    SANDBOX_FDSAN_MARK(fd, SANDBOX_FDSAN_SITE_PROC_STATUS);
+
+    std::string status;
+    char buf[PROC_STATUS_READ_CHUNK];
+    ssize_t n = 0;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        status.append(buf, static_cast<size_t>(n));
+    }
+    int readErrno = errno;
+    SANDBOX_FDSAN_CLOSE(fd, SANDBOX_FDSAN_SITE_PROC_STATUS);
+    if (n < 0) {
+        std::cerr << "Error: Failed to read status for pid " <<
+                  callerPid << ": " << strerror(readErrno) << std::endl;
+        SANDBOX_LOGE("Failed to read status for pid %{public}d: %{public}s",
+            callerPid, strerror(readErrno));
+        return SANDBOX_ERR_NS_FAILED;
+    }
+
+    if (!ParseStatusGroups(status, groups)) {
+        std::cerr << "Error: Invalid Groups in status for pid " << callerPid << std::endl;
+        SANDBOX_LOGE("Invalid Groups in status for pid %{public}d", callerPid);
+        return SANDBOX_ERR_NS_FAILED;
+    }
+    SANDBOX_LOGD("Read caller groups, pid=%{public}d, count=%{public}zu", callerPid, groups.size());
+    return SANDBOX_SUCCESS;
+}
+
+static int OpenCallerMountNamespace(pid_t callerPid, uid_t uid, gid_t gid, int &nsFd,
+                                    std::vector<gid_t> &callerGroups)
 {
     int procFd = -1;
     int ret = OpenCallerProcDir(callerPid, uid, gid, procFd);
@@ -1200,7 +1242,14 @@ static int OpenCallerMountNamespace(pid_t callerPid, uid_t uid, gid_t gid, int &
         return SANDBOX_ERR_NS_FAILED;
     }
     SANDBOX_FDSAN_MARK(nsFd, SANDBOX_FDSAN_SITE_NS_MNT);
+
+    ret = ReadCallerGroups(procFd, callerPid, callerGroups);
     SANDBOX_FDSAN_CLOSE(procFd, SANDBOX_FDSAN_SITE_PROC_DIR);
+    if (ret != SANDBOX_SUCCESS) {
+        SANDBOX_FDSAN_CLOSE(nsFd, SANDBOX_FDSAN_SITE_NS_MNT);
+        nsFd = -1;
+        return ret;
+    }
     return SANDBOX_SUCCESS;
 }
 
@@ -1258,7 +1307,7 @@ int SandboxManager::EnterCallerSandbox()
     gid_t gid = static_cast<gid_t>(config_.gid);
 
     int nsFd = -1;
-    ret = OpenCallerMountNamespace(callerPid, uid, gid, nsFd);
+    ret = OpenCallerMountNamespace(callerPid, uid, gid, nsFd, callerGroups_);
     if (ret != SANDBOX_SUCCESS) {
         return ret;
     }

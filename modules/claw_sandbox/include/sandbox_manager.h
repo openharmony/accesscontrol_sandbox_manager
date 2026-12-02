@@ -89,7 +89,6 @@ private:
     // Per-permission configuration
     struct PermissionConfig {
         bool sandboxSwitch = false;              // sandbox-switch: "ON"/"OFF"
-        std::vector<int> gids;                   // gids array
         std::vector<std::string> decPaths;       // decryption paths (dec-paths)
     };
 
@@ -320,7 +319,6 @@ private:
     int ValidateTemplateBindOps() const;
     int ValidatePolicyBindOps(std::set<std::string> &policyTargets) const;
 public:
-    std::vector<int> CollectGrantedPermissionGids() const;
     std::vector<std::string> CollectDecPolicyPaths() const;
     int CollectPermissionDecPaths(const PermissionConfig &config, std::vector<std::string> &decPaths) const;
     bool IsPermissionGranted(const std::string &permissionName) const;
@@ -339,7 +337,6 @@ public:
     int ParsePermissionArrayJson(cJSON *perm);
     void ParsePermissionSwitch(cJSON *obj, PermissionConfig &pc);
     void ParsePermissionSwitch(cJSON *obj, PermissionConfig &pc, bool defaultSwitch);
-    void ParsePermissionGids(cJSON *obj, PermissionConfig &pc);
     void ParsePermissionDecPaths(cJSON *obj, PermissionConfig &pc);
     int LoadDefaultConfig();
     static void ParseMountEntry(cJSON *entry, MountEntry &me);
@@ -489,6 +486,8 @@ public:
     // Session roots and their locks. Also overridable by the unit tests, which
     // must not touch real sessions.
     std::string sandboxBaseDir_ = SANDBOX_BASE_DIR;
+    // Filled by EnterCallerSandbox from /proc/<callerPid>/status.
+    std::vector<gid_t> callerGroups_;
     bool initialized_ = false;
     bool pivotRootDone_ = false;
 #ifdef CONFIG_SHELL_SANDBOX

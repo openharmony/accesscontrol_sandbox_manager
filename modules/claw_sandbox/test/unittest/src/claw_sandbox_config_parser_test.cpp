@@ -540,113 +540,6 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionSwitch003, TestSize.Level0)
     cJSON_Delete(root);
 }
 
-// ==================== ParsePermissionGids tests ====================
-
-/**
- * @tc.name: ParsePermissionGids001
- * @tc.desc: ParsePermissionGids parses gids array correctly
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionGids001, TestSize.Level0)
-{
-    const char *json = R"({"gids": [1000, 2000, 3000]})";
-    cJSON *root = cJSON_Parse(json);
-    ASSERT_NE(root, nullptr);
-
-    SandboxManager manager;
-    SandboxManager::PermissionConfig pc;
-    manager.ParsePermissionGids(root, pc);
-    ASSERT_EQ(3U, pc.gids.size());
-    EXPECT_EQ(1000, pc.gids[0]);
-    EXPECT_EQ(2000, pc.gids[1]);
-    EXPECT_EQ(3000, pc.gids[2]);
-
-    cJSON_Delete(root);
-}
-
-/**
- * @tc.name: ParsePermissionGids002
- * @tc.desc: ParsePermissionGids with empty array
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionGids002, TestSize.Level0)
-{
-    const char *json = R"({"gids": []})";
-    cJSON *root = cJSON_Parse(json);
-    ASSERT_NE(root, nullptr);
-
-    SandboxManager manager;
-    SandboxManager::PermissionConfig pc;
-    manager.ParsePermissionGids(root, pc);
-    EXPECT_TRUE(pc.gids.empty());
-
-    cJSON_Delete(root);
-}
-
-/**
- * @tc.name: ParsePermissionGids003
- * @tc.desc: ParsePermissionGids with missing gids field
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionGids003, TestSize.Level0)
-{
-    const char *json = R"({})";
-    cJSON *root = cJSON_Parse(json);
-    ASSERT_NE(root, nullptr);
-
-    SandboxManager manager;
-    SandboxManager::PermissionConfig pc;
-    manager.ParsePermissionGids(root, pc);
-    EXPECT_TRUE(pc.gids.empty());
-
-    cJSON_Delete(root);
-}
-
-/**
- * @tc.name: ParsePermissionGids004
- * @tc.desc: ParsePermissionGids ignores non-number array elements
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionGids004, TestSize.Level0)
-{
-    const char *json = R"({"gids": [1000, "bad", {}, 2000]})";
-    cJSON *root = cJSON_Parse(json);
-    ASSERT_NE(root, nullptr);
-
-    SandboxManager manager;
-    SandboxManager::PermissionConfig pc;
-    manager.ParsePermissionGids(root, pc);
-    ASSERT_EQ(2U, pc.gids.size());
-    EXPECT_EQ(1000, pc.gids[0]);
-    EXPECT_EQ(2000, pc.gids[1]);
-
-    cJSON_Delete(root);
-}
-
-/**
- * @tc.name: ParsePermissionGids005
- * @tc.desc: ParsePermissionGids ignores non-array gids field
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionGids005, TestSize.Level0)
-{
-    const char *json = R"({"gids": 1000})";
-    cJSON *root = cJSON_Parse(json);
-    ASSERT_NE(root, nullptr);
-
-    SandboxManager manager;
-    SandboxManager::PermissionConfig pc;
-    manager.ParsePermissionGids(root, pc);
-    EXPECT_TRUE(pc.gids.empty());
-
-    cJSON_Delete(root);
-}
-
 // ==================== ParseExecSelinuxTypesJson tests ====================
 
 /**
@@ -1278,7 +1171,6 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionJson001, TestSize.Level0)
             "ohos.permission.TEST": [
                 {
                     "sandbox-switch": "ON",
-                    "gids": [1001, 1002],
                     "mounts": [
                         {"source": "/src", "target": "/tgt"}
                     ]
@@ -1406,7 +1298,6 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionJson006, TestSize.Level0)
         "permission": [
             {
                 "name": "ohos.permission.GRANTED_ARRAY",
-                "gids": [1006],
                 "dec-paths": ["/path1", "/path2"]
             },
             100,
@@ -1422,8 +1313,6 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionJson006, TestSize.Level0)
     ASSERT_EQ(1U, manager.templateConfig_.permissions.size());
     const auto &pc = manager.templateConfig_.permissions["ohos.permission.GRANTED_ARRAY"];
     EXPECT_TRUE(pc.sandboxSwitch);
-    ASSERT_EQ(1U, pc.gids.size());
-    EXPECT_EQ(1006, pc.gids[0]);
     ASSERT_EQ(2U, pc.decPaths.size());
     EXPECT_EQ("/path1", pc.decPaths[0]);
     EXPECT_EQ("/path2", pc.decPaths[1]);
@@ -1501,7 +1390,7 @@ HWTEST_F(ClawSandboxConfigParserTest, ParseSinglePermissionItem003, TestSize.Lev
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParseSinglePermissionConfig001, TestSize.Level0)
 {
-    const char *json = R"({"sandbox-switch": "ON", "gids": [1001],
+    const char *json = R"({"sandbox-switch": "ON",
         "dec-paths": ["/path1", "/path2"]})";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
@@ -1512,7 +1401,6 @@ HWTEST_F(ClawSandboxConfigParserTest, ParseSinglePermissionConfig001, TestSize.L
     ASSERT_EQ(1U, manager.templateConfig_.permissions.size());
     const auto &pc = manager.templateConfig_.permissions["ohos.permission.TEST"];
     EXPECT_TRUE(pc.sandboxSwitch);
-    ASSERT_EQ(1U, pc.gids.size());
     ASSERT_EQ(2U, pc.decPaths.size());
     EXPECT_EQ("/path1", pc.decPaths[0]);
     EXPECT_EQ("/path2", pc.decPaths[1]);
@@ -1530,7 +1418,7 @@ HWTEST_F(ClawSandboxConfigParserTest, ParseSinglePermissionConfig001, TestSize.L
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionSectionJson001, TestSize.Level0)
 {
-    const char *json = R"({"test_permission": [{"sandbox-switch": "ON", "gids": [1001]}]})";
+    const char *json = R"({"test_permission": [{"sandbox-switch": "ON"}]})";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
 
@@ -1550,8 +1438,8 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionSectionJson001, TestSize.Le
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionSectionJson002, TestSize.Level0)
 {
-    const char *json = R"([{"name": "perm1", "sandbox-switch": "ON", "gids": [1001]},
-                           {"name": "perm2", "sandbox-switch": "OFF", "gids": [2002]}])";
+    const char *json = R"([{"name": "perm1", "sandbox-switch": "ON"},
+                           {"name": "perm2", "sandbox-switch": "OFF"}])";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
 
@@ -1572,7 +1460,7 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionSectionJson002, TestSize.Le
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionObjectJson001, TestSize.Level0)
 {
-    const char *json = R"({"sandbox-switch": "ON", "gids": [1001],
+    const char *json = R"({"sandbox-switch": "ON",
         "mounts": [{"source": "/src", "target": "/dst"}]})";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
@@ -1597,8 +1485,8 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionObjectJson001, TestSize.Lev
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionArrayJson001, TestSize.Level0)
 {
-    const char *json = R"([{"name": "perm1", "sandbox-switch": "ON", "gids": [1001]},
-                           {"name": "perm2", "sandbox-switch": "OFF", "gids": [2002]}])";
+    const char *json = R"([{"name": "perm1", "sandbox-switch": "ON"},
+                           {"name": "perm2", "sandbox-switch": "OFF"}])";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
 
@@ -1622,14 +1510,14 @@ HWTEST_F(ClawSandboxConfigParserTest, ParsePermissionArrayJson001, TestSize.Leve
  */
 HWTEST_F(ClawSandboxConfigParserTest, ParseSinglePermissionArrayItem001, TestSize.Level0)
 {
-    const char *json = R"({"name": "test_perm", "sandbox-switch": "ON", "gids": [3003]})";
+    const char *json = R"({"name": "test_perm", "sandbox-switch": "ON"})";
     cJSON *root = cJSON_Parse(json);
     ASSERT_NE(root, nullptr);
 
     SandboxManager manager;
     EXPECT_EQ(SANDBOX_SUCCESS, manager.ParseSinglePermissionArrayItem(root));
     ASSERT_EQ(1U, manager.templateConfig_.permissions.size());
-    EXPECT_EQ(3003, manager.templateConfig_.permissions["test_perm"].gids[0]);
+    EXPECT_TRUE(manager.templateConfig_.permissions["test_perm"].sandboxSwitch);
 
     cJSON_Delete(root);
 
