@@ -23,6 +23,7 @@
 #include "policy_info.h"
 #include "sandbox_manager_const.h"
 #include "sandbox_manager_err_code.h"
+#include "sandbox_manager_log.h"
 #define private public
 #include "policy_info_manager.h"
 #include "sandbox_manager_service.h"
@@ -64,7 +65,7 @@ public:
 void SandboxManagerServiceEventActionTest::SetUpTestCase(void)
 {
     if (PolicyInfoManager::GetInstance().macAdapter_.fd_ > 0) {
-        close(PolicyInfoManager::GetInstance().macAdapter_.fd_);
+        FDSAN_CLOSE(PolicyInfoManager::GetInstance().macAdapter_.fd_);
         PolicyInfoManager::GetInstance().macAdapter_.fd_ = -1;
         PolicyInfoManager::GetInstance().macAdapter_.isMacSupport_ = false;
     }
