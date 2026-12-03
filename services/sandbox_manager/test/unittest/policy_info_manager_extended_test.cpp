@@ -162,7 +162,7 @@ void NewPolicyTests::SetUp(void)
 void NewPolicyTests::TearDown(void)
 {
     if (PolicyInfoManager::GetInstance().macAdapter_.fd_ > 0) {
-        close(PolicyInfoManager::GetInstance().macAdapter_.fd_);
+        FDSAN_CLOSE(PolicyInfoManager::GetInstance().macAdapter_.fd_);
         PolicyInfoManager::GetInstance().macAdapter_.fd_ = -1;
         PolicyInfoManager::GetInstance().macAdapter_.isMacSupport_ = false;
     }

@@ -27,6 +27,7 @@
 #include "sandbox_manager_rdb.h"
 #include "sandbox_manager_err_code.h"
 #include "sandbox_manager_event_subscriber.h"
+#include "sandbox_manager_log.h"
 #define private public
 #include "sandbox_manager_service.h"
 #include "policy_info_manager.h"
@@ -111,7 +112,7 @@ public:
 void DualModeAppIndexTest::SetUpTestCase(void)
 {
     if (PolicyInfoManager::GetInstance().macAdapter_.fd_ > 0) {
-        close(PolicyInfoManager::GetInstance().macAdapter_.fd_);
+        FDSAN_CLOSE(PolicyInfoManager::GetInstance().macAdapter_.fd_);
         PolicyInfoManager::GetInstance().macAdapter_.fd_ = -1;
         PolicyInfoManager::GetInstance().macAdapter_.isMacSupport_ = false;
     }
