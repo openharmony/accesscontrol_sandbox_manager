@@ -28,6 +28,7 @@
 #include "policy_info_parcel.h"
 #include "sandbox_manager_const.h"
 #include "sandbox_manager_err_code.h"
+#include "sandbox_manager_log.h"
 #include "sandbox_manager_rdb.h"
 #include "sandbox_test_common.h"
 #include "set_info_parcel.h"
@@ -133,7 +134,7 @@ public:
 void SandboxManagerServiceCoverageTest::SetUpTestCase(void)
 {
     if (PolicyInfoManager::GetInstance().macAdapter_.fd_ > 0) {
-        close(PolicyInfoManager::GetInstance().macAdapter_.fd_);
+        FDSAN_CLOSE(PolicyInfoManager::GetInstance().macAdapter_.fd_);
         PolicyInfoManager::GetInstance().macAdapter_.fd_ = -1;
         PolicyInfoManager::GetInstance().macAdapter_.isMacSupport_ = false;
     }
@@ -159,7 +160,7 @@ void SandboxManagerServiceCoverageTest::TearDown(void)
 {
     SetSelfTokenID(selfTokenId_);
     if (PolicyInfoManager::GetInstance().macAdapter_.fd_ > 0) {
-        close(PolicyInfoManager::GetInstance().macAdapter_.fd_);
+        FDSAN_CLOSE(PolicyInfoManager::GetInstance().macAdapter_.fd_);
         PolicyInfoManager::GetInstance().macAdapter_.fd_ = -1;
         PolicyInfoManager::GetInstance().macAdapter_.isMacSupport_ = false;
     }
