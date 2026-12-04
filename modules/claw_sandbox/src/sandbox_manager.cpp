@@ -545,6 +545,14 @@ int SandboxManager::ExecuteEarlySteps()
     }
 #endif
 
+#ifdef CONFIG_SHELL_SANDBOX
+    // Keep appuid == euid == 0 before token generation.
+    ret = SetAppUidTo(0);
+    if (ret != SANDBOX_SUCCESS) {
+        return ret;
+    }
+#endif
+
     ret = GenerateTokenId();
     if (ret != SANDBOX_SUCCESS) {
         return ret;
@@ -1323,6 +1331,13 @@ int SandboxManager::SetUidGid()
         SANDBOX_LOGE("setresgid failed: %{public}s", strerror(errno));
         return SANDBOX_ERR_SET_UGID_FAILED;
     }
+
+#ifdef CONFIG_SHELL_SANDBOX
+    int appUidRet = SetAppUidTo(config_.uid);
+    if (appUidRet != SANDBOX_SUCCESS) {
+        return appUidRet;
+    }
+#endif
 
     if (setresuid(config_.uid, config_.uid, config_.uid) != 0) {
         std::cerr << "Error: setresuid failed: " << strerror(errno) << std::endl;
