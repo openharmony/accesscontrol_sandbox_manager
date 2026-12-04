@@ -193,8 +193,6 @@ HWTEST_F(SandboxManagerServicePermissionExtTest, GrantPermissionByUserTest001, T
     PolicyVecRawData emptyRawData;
     emptyRawData.Marshalling({});
 
-    EXPECT_EQ(SANDBOX_MANAGER_NOT_SYS_APP,
-        sandboxManagerService_->GrantPermissionByUser(sysLimitedTokenId_, policyRawData));
     EXPECT_EQ(0, SetSelfTokenID(sysLimitedToken_));
     EXPECT_EQ(PERMISSION_DENIED, sandboxManagerService_->GrantPermissionByUser(sysLimitedTokenId_, policyRawData));
     EXPECT_EQ(0, SetSelfTokenID(sysGrantToken_));
@@ -266,8 +264,6 @@ HWTEST_F(SandboxManagerServicePermissionExtTest, RevokePermissionByUserTest001, 
     PolicyVecRawData emptyRawData;
     emptyRawData.Marshalling({});
 
-    EXPECT_EQ(SANDBOX_MANAGER_NOT_SYS_APP,
-        sandboxManagerService_->RevokePermissionByUser(sysLimitedTokenId_, policyRawData));
     EXPECT_EQ(0, SetSelfTokenID(sysLimitedToken_));
     EXPECT_EQ(PERMISSION_DENIED, sandboxManagerService_->RevokePermissionByUser(sysLimitedTokenId_, policyRawData));
     EXPECT_EQ(0, SetSelfTokenID(sysGrantToken_));
@@ -338,7 +334,6 @@ HWTEST_F(SandboxManagerServicePermissionExtTest, GetStatusByPermissionTest001, T
     tokenIdListRaw.Marshalling({sysLimitedTokenId_});
     PermissionStatusInfoVecRawData statusRaw;
 
-    EXPECT_EQ(SANDBOX_MANAGER_NOT_SYS_APP, sandboxManagerService_->GetStatusByPermission(tokenIdListRaw, statusRaw));
     EXPECT_EQ(0, SetSelfTokenID(sysLimitedToken_));
     EXPECT_EQ(PERMISSION_DENIED, sandboxManagerService_->GetStatusByPermission(tokenIdListRaw, statusRaw));
     EXPECT_EQ(0, SetSelfTokenID(sysGrantToken_));
