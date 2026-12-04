@@ -21,6 +21,8 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
+#include <unistd.h>
 
 #include "saf_credential.h"
 #include "saf_result_code.h"
@@ -55,7 +57,8 @@ int SandboxManager::FetchToolCredentials()
 
     std::vector<OHOS::Security::SAF::ToolCredentialInfo> credentialInfos;
     OHOS::Security::SAF::SafCredential credential;
-    int32_t ret = credential.GetToolCredential(toolInfo, credentialInfos);
+    int32_t ret = credential.GetToolCredential(toolInfo, static_cast<int32_t>(config_.uid),
+        credentialInfos);
     if (ret != SAF_SUCCESS) {
         SANDBOX_LOGD("FetchToolCredentials: GetToolCredential failed, ret=%{public}d, "
             "continue without tool credentials", ret);
@@ -99,6 +102,22 @@ int SandboxManager::SetToolCredentials()
     }
 
     SANDBOX_LOGD("SetToolCredentials: injected %{public}zu credential(s)", injected);
+    return SANDBOX_SUCCESS;
+}
+
+/*
+ * Process app uid is part of the shell sandbox credential setup, so it lives
+ * here with the other shell-only credential code.
+ */
+int SandboxManager::SetAppUidTo(uint32_t uid)
+{
+    uid_t appUid = static_cast<uid_t>(uid);
+    if (setappuid(appUid) != 0) {
+        std::cerr << "Error: setappuid(" << appUid << ") failed " << strerror(errno) << std::endl;
+        SANDBOX_LOGE("setappuid(%{public}u) failed: %{public}s", uid, strerror(errno));
+        return SANDBOX_ERR_SET_UGID_FAILED;
+    }
+    SANDBOX_LOGI("set appuid to %{public}u", uid);
     return SANDBOX_SUCCESS;
 }
 
