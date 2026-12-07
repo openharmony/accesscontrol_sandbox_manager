@@ -2512,7 +2512,7 @@ HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest005, TestSize
  */
 HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest006, TestSize.Level0)
 {
-    uint32_t nativeToken = Security::AccessToken::AccessTokenKit::GetNativeTokenId("foundation");
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
     ASSERT_NE(0u, nativeToken);
     SetSelfTokenID(nativeToken);
 
@@ -2542,7 +2542,7 @@ HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest006, TestSize
  */
 HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest007, TestSize.Level0)
 {
-    uint32_t nativeToken = Security::AccessToken::AccessTokenKit::GetNativeTokenId("foundation");
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
     ASSERT_NE(0u, nativeToken);
     SetSelfTokenID(nativeToken);
 
@@ -2562,7 +2562,7 @@ HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest007, TestSize
  */
 HWTEST_F(SandboxManagerKitPermissionTest, GrantPermissionByUserNativeTest001, TestSize.Level0)
 {
-    uint32_t nativeToken = Security::AccessToken::AccessTokenKit::GetNativeTokenId("foundation");
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
     ASSERT_NE(0u, nativeToken);
     SetSelfTokenID(nativeToken);
 
@@ -2584,7 +2584,7 @@ HWTEST_F(SandboxManagerKitPermissionTest, GrantPermissionByUserNativeTest001, Te
  */
 HWTEST_F(SandboxManagerKitPermissionTest, RevokePermissionByUserNativeTest001, TestSize.Level0)
 {
-    uint32_t nativeToken = Security::AccessToken::AccessTokenKit::GetNativeTokenId("foundation");
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
     ASSERT_NE(0u, nativeToken);
     SetSelfTokenID(nativeToken);
 
