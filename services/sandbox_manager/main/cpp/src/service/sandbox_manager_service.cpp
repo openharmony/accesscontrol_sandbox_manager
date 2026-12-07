@@ -1248,13 +1248,12 @@ int32_t SandboxManagerService::GrantPermissionByUser(uint32_t tokenId, const Pol
 {
     DelayUnloadService();
     uint64_t fullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    if (IPCSkeleton::GetCallingUid() != CODE_PROTECT_UID) {
-        if (!TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
-            LOGE_WITH_REPORT(LABEL, "GrantPermissionByUser failed, not system app");
-            return SANDBOX_MANAGER_NOT_SYS_APP;
-        }
-    }
     AccessTokenID callingTokenId = fullTokenId & TOKEN_ID_LOWMASK;
+    ATokenTypeEnum callingTokenType = AccessTokenKit::GetTokenType(callingTokenId);
+    if (callingTokenType == ATokenTypeEnum::TOKEN_HAP && !TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
+        LOGE_WITH_REPORT(LABEL, "GrantPermissionByUser failed, not system app");
+        return SANDBOX_MANAGER_NOT_SYS_APP;
+    }
     if (!CheckPermission(callingTokenId, GRANT_SENSITIVE_PERMISSIONS_NAME)) {
         LOGE_WITH_REPORT(LABEL, "Permission denied(tokenID=%{public}u)", callingTokenId);
         return PERMISSION_DENIED;
@@ -1280,13 +1279,12 @@ int32_t SandboxManagerService::RevokePermissionByUser(uint32_t tokenId, const Po
 {
     DelayUnloadService();
     uint64_t fullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    if (IPCSkeleton::GetCallingUid() != CODE_PROTECT_UID) {
-        if (!TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
-            LOGE_WITH_REPORT(LABEL, "RevokePermissionByUser failed, not system app");
-            return SANDBOX_MANAGER_NOT_SYS_APP;
-        }
-    }
     AccessTokenID callingTokenId = fullTokenId & TOKEN_ID_LOWMASK;
+    ATokenTypeEnum callingTokenType = AccessTokenKit::GetTokenType(callingTokenId);
+    if (callingTokenType == ATokenTypeEnum::TOKEN_HAP && !TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
+        LOGE_WITH_REPORT(LABEL, "RevokePermissionByUser failed, not system app");
+        return SANDBOX_MANAGER_NOT_SYS_APP;
+    }
     if (!CheckPermission(callingTokenId, REVOKE_SENSITIVE_PERMISSIONS_NAME)) {
         LOGE_WITH_REPORT(LABEL, "Permission denied(tokenID=%{public}u)", callingTokenId);
         return PERMISSION_DENIED;
@@ -1332,13 +1330,12 @@ int32_t SandboxManagerService::GetStatusByPermission(const Uint32VecRawData &tok
 {
     DelayUnloadService();
     uint64_t fullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    if (IPCSkeleton::GetCallingUid() != CODE_PROTECT_UID) {
-        if (!TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
-            LOGE_WITH_REPORT(LABEL, "GetStatusByPermission failed, not system app");
-            return SANDBOX_MANAGER_NOT_SYS_APP;
-        }
-    }
     AccessTokenID callingTokenId = fullTokenId & TOKEN_ID_LOWMASK;
+    ATokenTypeEnum callingTokenType = AccessTokenKit::GetTokenType(callingTokenId);
+    if (callingTokenType == ATokenTypeEnum::TOKEN_HAP && !TokenIdKit::IsSystemAppByFullTokenID(fullTokenId)) {
+        LOGE_WITH_REPORT(LABEL, "GetStatusByPermission failed, not system app");
+        return SANDBOX_MANAGER_NOT_SYS_APP;
+    }
     if (!CheckPermission(callingTokenId, GET_SENSITIVE_PERMISSIONS_NAME)) {
         LOGE_WITH_REPORT(LABEL, "Permission denied(tokenID=%{public}u)", callingTokenId);
         return PERMISSION_DENIED;
