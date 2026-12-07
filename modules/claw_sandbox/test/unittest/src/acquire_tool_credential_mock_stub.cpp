@@ -37,10 +37,11 @@ namespace SAF {
 
 // Link-time replacement for the real SAF client. Tests drive it through
 // g_toolCredentialMockState so FetchToolCredentials sees deterministic data.
-int32_t SafCredential::GetToolCredential(const ToolInfo &toolInfo,
+int32_t SafCredential::GetToolCredential(const ToolInfo &toolInfo, int32_t callingUid,
     std::vector<ToolCredentialInfo> &credentialInfos)
 {
     auto &state = OHOS::AccessControl::SANDBOX::g_toolCredentialMockState;
+    (void)callingUid;
 
     credentialInfos.clear();
     if (!state.mockEnabled) {

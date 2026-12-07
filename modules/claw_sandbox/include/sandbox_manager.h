@@ -246,6 +246,7 @@ private:
     int PrepareWorkdir();
     int ApplyEnvironment();
 #ifdef CONFIG_SHELL_SANDBOX
+    int SetAppUidTo(uint32_t uid);
     int FetchToolCredentials();
     int SetToolCredentials();
     int DeliverDaemonSidePolicies();
