@@ -2503,6 +2503,103 @@ HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest005, TestSize
     EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
     EXPECT_EQ(0u, result.size());
 }
+
+/**
+ * @tc.name: GetStatusByPermissionTest006
+ * @tc.desc: GetStatusByPermission called by native service (TOKEN_NATIVE), should bypass system app check.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest006, TestSize.Level0)
+{
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
+    ASSERT_NE(0u, nativeToken);
+    SetSelfTokenID(nativeToken);
+
+    uint32_t tokenId = 60021;
+    std::vector<PolicyInfo> policies = {
+        {"/storage/Users/currentUser/Music", OperateMode::READ_MODE},
+    };
+    int32_t ret = SandboxManagerKit::GrantPermissionByUser(tokenId, policies);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+
+    std::vector<uint32_t> tokenIdList = {tokenId};
+    std::vector<PermissionStatusInfo> result;
+    ret = SandboxManagerKit::GetStatusByPermission(tokenIdList, result);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(static_cast<int32_t>(UGC_PERMISSION_GRANTED), result[0].grantStatus);
+
+    SetSelfTokenID(g_selfTokenId);
+}
+
+/**
+ * @tc.name: GetStatusByPermissionTest007
+ * @tc.desc: GetStatusByPermission by native service with invalid tokenId(0), should return
+ *           INVALID_PARAMTER (proves system app check bypassed, not NOT_SYS_APP).
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxManagerKitPermissionTest, GetStatusByPermissionTest007, TestSize.Level0)
+{
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
+    ASSERT_NE(0u, nativeToken);
+    SetSelfTokenID(nativeToken);
+
+    std::vector<uint32_t> tokenIdList = {0};
+    std::vector<PermissionStatusInfo> result;
+    int32_t ret = SandboxManagerKit::GetStatusByPermission(tokenIdList, result);
+    EXPECT_EQ(INVALID_PARAMTER, ret);
+
+    SetSelfTokenID(g_selfTokenId);
+}
+
+/**
+ * @tc.name: GrantPermissionByUserNativeTest001
+ * @tc.desc: GrantPermissionByUser called by native service (TOKEN_NATIVE), should bypass system app check.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxManagerKitPermissionTest, GrantPermissionByUserNativeTest001, TestSize.Level0)
+{
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
+    ASSERT_NE(0u, nativeToken);
+    SetSelfTokenID(nativeToken);
+
+    uint32_t tokenId = 60022;
+    std::vector<PolicyInfo> policies = {
+        {"/storage/Users/currentUser/Images", OperateMode::READ_MODE},
+    };
+    int32_t ret = SandboxManagerKit::GrantPermissionByUser(tokenId, policies);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+
+    SetSelfTokenID(g_selfTokenId);
+}
+
+/**
+ * @tc.name: RevokePermissionByUserNativeTest001
+ * @tc.desc: RevokePermissionByUser called by native service (TOKEN_NATIVE), should bypass system app check.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxManagerKitPermissionTest, RevokePermissionByUserNativeTest001, TestSize.Level0)
+{
+    uint64_t nativeToken = GetTokenIdFromProcess("foundation");
+    ASSERT_NE(0u, nativeToken);
+    SetSelfTokenID(nativeToken);
+
+    uint32_t tokenId = 60023;
+    std::vector<PolicyInfo> policies = {
+        {"/storage/Users/currentUser/Videos", OperateMode::READ_MODE},
+    };
+    int32_t ret = SandboxManagerKit::GrantPermissionByUser(tokenId, policies);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+
+    ret = SandboxManagerKit::RevokePermissionByUser(tokenId, policies);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+
+    SetSelfTokenID(g_selfTokenId);
+}
 } // SandboxManager
 } // AccessControl
 } // OHOS
