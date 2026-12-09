@@ -26,6 +26,7 @@
 #include <cctype>
 #include <ctime>
 #include <cstring>
+#include <csignal>
 #include <map>
 #include <fstream>
 #include <sched.h>
@@ -83,9 +84,6 @@ namespace SANDBOX {
 
 // Number of capability data structures (CAP_NUM = 2 for _LINUX_CAPABILITY_VERSION_3)
 constexpr int CAP_NUM = 2;
-
-// Sandbox base directory
-constexpr const char *SANDBOX_BASE_DIR = "/mnt/sandbox/claw";
 
 // Minimum UID allowed by seccomp filter (20000000 = 20 million).
 // Any attempt to setuid/setreuid/setresuid/setfsuid to a UID below this
@@ -272,6 +270,16 @@ SandboxManager::SandboxManager() {}
 SandboxManager::~SandboxManager()
 {
     Cleanup();
+    /*
+     * The session is over when the manager is destroyed. Close the liveness fd
+     * deterministically instead of leaving it to process exit. The lock file
+     * itself stays whenever its root survived, so the next sweep can still find
+     * the pair.
+     */
+    if (sessionLockFd_ >= 0) {
+        SANDBOX_FDSAN_CLOSE(sessionLockFd_, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+        sessionLockFd_ = -1;
+    }
 }
 
 /*
@@ -425,76 +433,6 @@ int SandboxManager::Initialize(SandboxConfig config, const CmdInfo &cmdInfo)
     return SANDBOX_SUCCESS;
 }
 
-static int RemoveSandboxDirTree(const std::string &sandboxPath)
-{
-    struct stat st;
-    if (lstat(sandboxPath.c_str(), &st) != 0) {
-        if (errno == ENOENT) {
-            std::cerr << "Error: Sandbox directory does not exist: " << sandboxPath << std::endl;
-            SANDBOX_LOGE("Sandbox directory does not exist: %{public}s", sandboxPath.c_str());
-            return SANDBOX_ERR_PATH_INVALID;
-        }
-        std::cerr << "Error: Failed to stat sandbox directory " << sandboxPath <<
-                  ": " << strerror(errno) << std::endl;
-        SANDBOX_LOGE("Failed to stat sandbox directory %{public}s: %{public}s",
-            sandboxPath.c_str(), strerror(errno));
-        return SANDBOX_ERR_GENERIC;
-    }
-
-    if (!S_ISDIR(st.st_mode)) {
-        std::cerr << "Error: Sandbox path is not a directory: " << sandboxPath << std::endl;
-        SANDBOX_LOGE("Sandbox path is not a directory: %{public}s", sandboxPath.c_str());
-        return SANDBOX_ERR_PATH_INVALID;
-    }
-
-    // Unlink all symlinks under the sandbox directory before remove_all.
-    std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(sandboxPath,
-             std::filesystem::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (it->is_symlink(ec) && !ec) {
-            unlink(it->path().c_str());
-        }
-    }
-    std::filesystem::remove_all(sandboxPath, ec);
-    if (ec) {
-        std::cerr << "Error: remove_all " << sandboxPath << " failed: " << ec.message() << std::endl;
-        SANDBOX_LOGE("remove_all %{public}s failed: %{public}s", sandboxPath.c_str(), ec.message().c_str());
-        return SANDBOX_ERR_GENERIC;
-    }
-
-    SANDBOX_LOGD("Deleted sandbox directory %{public}s", sandboxPath.c_str());
-    return SANDBOX_SUCCESS;
-}
-
-int SandboxManager::DeleteSandboxDir()
-{
-    if (!initialized_) {
-        std::cerr << "Error: SandboxManager not initialized" << std::endl;
-        SANDBOX_LOGE("SandboxManager not initialized");
-        return SANDBOX_ERR_GENERIC;
-    }
-
-    int ret = ValidateConfig();
-    if (ret != SANDBOX_SUCCESS) {
-        return ret;
-    }
-
-    if (config_.name.empty()) {
-        std::cerr << "Error: sandbox name is empty" << std::endl;
-        SANDBOX_LOGE("sandbox name is empty");
-        return SANDBOX_ERR_BAD_PARAMETERS;
-    }
-
-    ret = EnterCallerSandbox();
-    if (ret != SANDBOX_SUCCESS) {
-        return ret;
-    }
-
-    std::string sandboxPath = std::string(SANDBOX_BASE_DIR) + "/" + config_.name;
-    return RemoveSandboxDirTree(sandboxPath);
-}
-
 int SandboxManager::Execute()
 {
     if (!initialized_) {
@@ -509,7 +447,12 @@ int SandboxManager::Execute()
         return ret;
     }
 
-    // Steps 6-11: Create root, unshare, mount, pivot_root (with cleanup on failure)
+    /*
+     * Steps 6-11: Create root, unshare, mount, pivot_root (with cleanup on
+     * failure). A failed launch drops its lock in Cleanup, which removes the
+     * lock file together with the root it protected; doing it here would leave
+     * a lock-less root behind whenever Cleanup could not remove the tree.
+     */
     ret = ExecuteMountSteps();
     if (ret != SANDBOX_SUCCESS) {
         return ret;
@@ -578,7 +521,14 @@ int SandboxManager::ExecuteMountSteps()
         // Collect and validate the whole view before anything is created, so an
         // invalid entry fails the launch without leaving directories behind.
         &SandboxManager::PrepareMountPlan,
-        &SandboxManager::CreateNewRoot,
+        // Resolve the name first, then lock / create / sweep. The lock has to be
+        // held before the fork and before pivot_root: afterwards the base
+        // directory is unreachable, and only this process can own the lock.
+        &SandboxManager::PrepareSandboxName,
+        &SandboxManager::CreateSessionRoot,
+        // Before the namespaces and the mount work on purpose: the launch's own
+        // cost counts against the session limits.
+        &SandboxManager::ApplyResourceCgroup,
         &SandboxManager::UnshareNamespaces,
         &SandboxManager::MountNewRoot,
         &SandboxManager::ExecuteMountPlan,
@@ -802,7 +752,7 @@ static bool IsDirectoryExist(const std::string &path)
 bool SandboxManager::IsPermissionGranted(const std::string &permissionName) const
 {
     AccessTokenID tokenId = static_cast<AccessTokenID>(config_.callerTokenId & TOKEN_ID_LOWMASK);
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug permission check, permission=%{public}s, callerTokenId=%{public}u, "
+    SANDBOX_LOGD("DEC debug permission check, permission=%{public}s, callerTokenId=%{public}u, "
         "targetTokenIdEx=%{public}llu",
         permissionName.c_str(), tokenId, static_cast<unsigned long long>(config_.tokenIdEx.tokenIDEx));
     if (tokenId == 0) {
@@ -812,7 +762,7 @@ bool SandboxManager::IsPermissionGranted(const std::string &permissionName) cons
 
     int32_t ret = AccessTokenKit::VerifyAccessToken(tokenId, permissionName);
     if (ret == PermissionState::PERMISSION_GRANTED) {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug permission granted, permission=%{public}s", permissionName.c_str());
+        SANDBOX_LOGD("DEC debug permission granted, permission=%{public}s", permissionName.c_str());
         return true;
     }
     SANDBOX_LOGD("Permission %{public}s is not granted for token %{public}u", permissionName.c_str(), tokenId);
@@ -866,7 +816,7 @@ int SandboxManager::CollectPermissionDecPaths(const PermissionConfig &config,
 std::vector<std::string> SandboxManager::CollectDecPolicyPaths() const
 {
     std::vector<std::string> decPaths;
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug collect begin, permissionCount=%{public}zu",
+    SANDBOX_LOGD("DEC debug collect begin, permissionCount=%{public}zu",
         templateConfig_.permissions.size());
     for (const auto &permissionItem : templateConfig_.permissions) {
         const PermissionConfig &permissionConfig = permissionItem.second;
@@ -877,7 +827,7 @@ std::vector<std::string> SandboxManager::CollectDecPolicyPaths() const
             break;
         }
     }
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug collect end, pathCount=%{public}zu", decPaths.size());
+    SANDBOX_LOGD("DEC debug collect end, pathCount=%{public}zu", decPaths.size());
     return decPaths;
 }
 
@@ -909,7 +859,7 @@ int SandboxManager::SetDecPolicyBatch(int fd, const std::vector<std::string> &pa
     batchInfo.userId = 0;
     batchInfo.flag = false;
 
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug batch prepare, start=%{public}zu, count=%{public}zu, "
+    SANDBOX_LOGD("DEC debug batch prepare, start=%{public}zu, count=%{public}zu, "
         "callerTokenId=%{public}llu",
         start, count, static_cast<unsigned long long>(tokenId));
     for (size_t i = 0; i < count; i++) {
@@ -918,16 +868,16 @@ int SandboxManager::SetDecPolicyBatch(int fd, const std::vector<std::string> &pa
         batchInfo.path[i].pathLen = static_cast<uint32_t>(path.size());
         batchInfo.path[i].mode = DEC_SANDBOX_MODE_READ | DEC_SANDBOX_MODE_WRITE;
         batchInfo.path[i].flag = false;
-        SANDBOX_LOGD("[DEBUG INFO] DEC policy path=%{public}s, mode=rw", path.c_str());
+        SANDBOX_LOGD("DEC policy path=%{public}s, mode=rw", path.c_str());
     }
 
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug ioctl begin, start=%{public}zu, count=%{public}zu", start, count);
+    SANDBOX_LOGD("DEC debug ioctl begin, start=%{public}zu, count=%{public}zu", start, count);
     int ret = ioctl(fd, SET_DEC_POLICY_CMD, &batchInfo);
     if (ret < 0) {
         SANDBOX_LOGW("SET_DEC_POLICY_CMD failed, start=%{public}zu, count=%{public}zu, errno=%{public}d",
             start, count, errno);
     } else {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug ioctl success, start=%{public}zu, count=%{public}zu, ret=%{public}d",
+        SANDBOX_LOGD("DEC debug ioctl success, start=%{public}zu, count=%{public}zu, ret=%{public}d",
             start, count, ret);
     }
     return ret;
@@ -1029,7 +979,7 @@ int SandboxManager::DispatchDecBatches(const std::vector<std::string>& decPaths,
         return SANDBOX_ERR_SET_DEC_FAILED;
     }
     SANDBOX_FDSAN_MARK(fd, SANDBOX_FDSAN_SITE_DEC_BATCH);
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug device opened, path=%{public}s, fd=%{public}d", DEC_DEVICE_PATH, fd);
+    SANDBOX_LOGD("DEC debug device opened, path=%{public}s, fd=%{public}d", DEC_DEVICE_PATH, fd);
 
     size_t failedBatches = 0;
     size_t totalBatches = 0;
@@ -1037,7 +987,7 @@ int SandboxManager::DispatchDecBatches(const std::vector<std::string>& decPaths,
     for (size_t start = 0; start < decPaths.size(); start += DEC_KERNEL_BATCH_SIZE) {
         size_t count = std::min(decPaths.size() - start, static_cast<size_t>(DEC_KERNEL_BATCH_SIZE));
         totalBatches++;
-        SANDBOX_LOGD("[DEBUG INFO] DEC apply batch %{public}zu, start=%{public}zu, count=%{public}zu",
+        SANDBOX_LOGD("DEC apply batch %{public}zu, start=%{public}zu, count=%{public}zu",
                      totalBatches - 1, start, count);
         if (SetDecPolicyBatch(fd, decPaths, tokenId, timestamp, start, count) != 0) {
             failedBatches++;
@@ -1079,7 +1029,7 @@ int SandboxManager::ApplyDecPolicies()
     }
     uint64_t timestamp = static_cast<uint64_t>(ts.tv_sec) * SEC_TO_NSEC + static_cast<uint64_t>(ts.tv_nsec);
 
-    SANDBOX_LOGD("[DEBUG INFO] DEC apply begin, pathCount=%{public}zu", decPaths.size());
+    SANDBOX_LOGD("DEC apply begin, pathCount=%{public}zu", decPaths.size());
 
     return DispatchDecBatches(decPaths, tokenId, timestamp);
 }
@@ -1885,6 +1835,9 @@ int SandboxManager::DropCapabilities()
     return SANDBOX_SUCCESS;
 }
 
+// One byte is all the child waits for; the value itself carries no meaning.
+constexpr char START_GATE_TOKEN = 1;
+
 bool SandboxManager::NeedsStartGate() const
 {
 #ifdef CONFIG_SHELL_SANDBOX
@@ -1926,7 +1879,7 @@ void SandboxManager::ReleaseStartGate()
     if (startGateWriteFd_ < 0) {
         return;
     }
-    const char token = 1;
+    const char token = START_GATE_TOKEN;
     ssize_t written;
     do {
         written = send(startGateWriteFd_, &token, sizeof(token), MSG_NOSIGNAL);
@@ -1978,6 +1931,8 @@ void SandboxManager::WaitForStartGate()
     _exit(EXIT_MONITOR_UNAVAILABLE);
 }
 
+// A signal death becomes 128+N (shell convention): an exit code cannot carry
+// WIFSIGNALED through to the caller.
 static int WaitForChildExit(pid_t childPid)
 {
     int status = 0;
@@ -2129,6 +2084,18 @@ int SandboxManager::ChildAfterFork()
         decFd_ = -1;
     }
 
+    /*
+     * The child inherits the session lock fd but not the lock itself: record
+     * locks are per-process. Closing this copy keeps an unneeded fd out of the
+     * sandboxed program and leaves the parent's lock untouched.
+     */
+    if (sessionLockFd_ >= 0) {
+        SANDBOX_LOGI("ForkAfterUnshare: child pid=%{public}d closed inherited session lock fd=%{public}d",
+                     getpid(), sessionLockFd_);
+        SANDBOX_FDSAN_CLOSE(sessionLockFd_, SANDBOX_FDSAN_SITE_SESSION_LOCK);
+        sessionLockFd_ = -1;
+    }
+
     // Nothing below this line runs until the parent has a monitor. Asked the
     // same way the parent decided, so the two cannot disagree about whether
     // there is a gate to wait at.
@@ -2140,23 +2107,14 @@ int SandboxManager::ChildAfterFork()
     return SANDBOX_SUCCESS;
 }
 
-bool SandboxManager::NeedsForkAfterUnshare() const
-{
-    // Only cli can skip it, and only when the caller asked for no pid
-    // namespace. Anything else forks, which is the more isolated answer.
-    return config_.type != "cli" || (config_.nsFlags & CLONE_NEWPID) != 0;
-}
-
 int SandboxManager::ForkAfterUnshare()
 {
-    if (!NeedsForkAfterUnshare()) {
-        // Execs in place, so the caller sees the program's own exit status
-        // rather than one the parent mirrored back.
-        SANDBOX_LOGD("ForkAfterUnshare: pid=%{public}d no pid namespace requested, running the "
-                     "command in place", getpid());
-        return SANDBOX_SUCCESS;
-    }
-
+    /*
+     * Every launch forks, even without a pid namespace: the parent stays as the
+     * session's lock holder and exit-status mirror. Sharing the process would
+     * carry the lock fd inside, where closing it retires the liveness marker.
+     * The cost is a caller-visible pid that is the supervisor, not the command.
+     */
     // Before the fork, so both sides inherit an end of it. A sandbox nobody is
     // going to watch gets none: there would be no one to open it.
     if (NeedsStartGate()) {
@@ -2319,12 +2277,12 @@ void SandboxManager::SanitizeInheritedEnv(std::map<std::string, std::string> &sa
         }
         if (IsDangerousHostInheritedEnvVarName(key)) {
             inheritedRejected++;
-            SANDBOX_LOGD("[DEBUG INFO] Env debug inherited rejected, key=%{public}s", key.c_str());
+            SANDBOX_LOGD("Env debug inherited rejected, key=%{public}s", key.c_str());
             continue;
         }
         sanitizedEnv[key] = entry.substr(sep + 1);
         inheritedAccepted++;
-        SANDBOX_LOGD("[DEBUG INFO] Env debug inherited accepted, key=%{public}s, valueLen=%{public}zu",
+        SANDBOX_LOGD("Env debug inherited accepted, key=%{public}s, valueLen=%{public}zu",
             key.c_str(), entry.size() - sep - 1);
     }
 }
@@ -2354,7 +2312,7 @@ void SandboxManager::SanitizeOverrideEnv(std::map<std::string, std::string> &san
         std::string normalizedKey;
         if (!NormalizeHostOverrideEnvVarKey(item.first, normalizedKey)) {
             overrideRejectedInvalid++;
-            SANDBOX_LOGD("[DEBUG INFO] Env debug override rejected invalid, rawKey=%{public}s", item.first.c_str());
+            SANDBOX_LOGD("Env debug override rejected invalid, rawKey=%{public}s", item.first.c_str());
             continue;
         }
         std::string upperKey = ToUpperAscii(normalizedKey);
@@ -2365,26 +2323,26 @@ void SandboxManager::SanitizeOverrideEnv(std::map<std::string, std::string> &san
             std::string mergedPath = AppendEnvPathValue(item.second, hasCurrentPath ? currentPath->second : "");
             sanitizedEnv["PATH"] = mergedPath;
             overrideAccepted++;
-            SANDBOX_LOGD("[DEBUG INFO] Env debug path append accepted, configuredLen=%{public}zu, "
+            SANDBOX_LOGD("Env debug path append accepted, configuredLen=%{public}zu, "
                 "currentExists=%{public}d, currentLen=%{public}zu, finalLen=%{public}zu",
                 item.second.size(), hasCurrentPath ? 1 : 0, currentPathLen, mergedPath.size());
             continue;
         }
         if (IsDangerousHostEnvVarName(upperKey) || IsDangerousHostEnvOverrideVarName(upperKey)) {
             overrideRejectedBlocked++;
-            SANDBOX_LOGD("[DEBUG INFO] Env debug override rejected blocked, key=%{public}s", normalizedKey.c_str());
+            SANDBOX_LOGD("Env debug override rejected blocked, key=%{public}s", normalizedKey.c_str());
             continue;
         }
         sanitizedEnv[normalizedKey] = item.second;
         overrideAccepted++;
-        SANDBOX_LOGD("[DEBUG INFO] Env debug override accepted, key=%{public}s, valueLen=%{public}zu",
+        SANDBOX_LOGD("Env debug override accepted, key=%{public}s, valueLen=%{public}zu",
             normalizedKey.c_str(), item.second.size());
     }
 }
 
 int SandboxManager::ApplyEnvironment()
 {
-    SANDBOX_LOGD("[DEBUG INFO] Env debug apply begin, count=%{public}zu, uid=%{public}u, gid=%{public}u",
+    SANDBOX_LOGD("Env debug apply begin, count=%{public}zu, uid=%{public}u, gid=%{public}u",
         config_.env.size(), config_.uid, config_.gid);
 
     std::map<std::string, std::string> sanitizedEnv;
@@ -2399,7 +2357,7 @@ int SandboxManager::ApplyEnvironment()
 
     sanitizedEnv[CLAW_SANDBOX_ENV_KEY] = CLAW_SANDBOX_ENV_VALUE;
 
-    SANDBOX_LOGD("[DEBUG INFO] Env debug sanitize summary, inheritedAccepted=%{public}zu, "
+    SANDBOX_LOGD("Env debug sanitize summary, inheritedAccepted=%{public}zu, "
         "inheritedRejected=%{public}zu, overrideAccepted=%{public}zu, "
         "overrideRejectedBlocked=%{public}zu, overrideRejectedInvalid=%{public}zu, "
         "finalCount=%{public}zu",

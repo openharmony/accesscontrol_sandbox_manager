@@ -264,74 +264,6 @@ HWTEST_F(ClawSandboxExecTest, ParseArguments012, TestSize.Level0)
 }
 
 /**
- * @tc.name: ParseArguments013
- * @tc.desc: ParseArguments with -d and valid config enters delete mode
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxExecTest, ParseArguments013, TestSize.Level0)
-{
-    SandboxExec exec;
-    char arg0[] = "claw_sandbox";
-    char arg1[] = "-d";
-    char arg2[] = "--config";
-    char arg3[] = R"({"callerTokenId":1, "callerPid":1, "uid":20020026, "gid":20020026,
-        "challenge":"c", "appIdentifier":"20020026", "bundleName":"b", "cliName":"cli", "subCliName":"sub",
-        "name":"abcdef0123456789"})";
-    char *argv[] = {arg0, arg1, arg2, arg3, nullptr};
-    int ret = exec.ParseArguments(4, argv);
-    EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_FALSE(exec.HasHelpRequested());
-    EXPECT_TRUE(exec.HasDeleteRequested());
-}
-
-/**
- * @tc.name: ParseArguments014
- * @tc.desc: ParseArguments with -d and config without name still parses normally
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxExecTest, ParseArguments014, TestSize.Level0)
-{
-    SandboxExec exec;
-    char arg0[] = "claw_sandbox";
-    char arg1[] = "-d";
-    char arg2[] = "--config";
-    char arg3[] = R"({"callerTokenId":1, "callerPid":1, "uid":20020026, "gid":20020026,
-        "challenge":"c", "appIdentifier":"20020026", "bundleName":"b", "cliName":"cli", "subCliName":"sub"})";
-    char *argv[] = {arg0, arg1, arg2, arg3, nullptr};
-    int ret = exec.ParseArguments(4, argv);
-    EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_TRUE(exec.HasDeleteRequested());
-}
-
-/**
- * @tc.name: ParseArguments015
- * @tc.desc: ParseArguments with -d and --cmd argv array,
- *           argv[1] is "-la" (a flag), config.subCliName must be empty
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxExecTest, ParseArguments015, TestSize.Level0)
-{
-    SandboxExec exec;
-    char arg0[] = "claw_sandbox";
-    char arg1[] = "-d";
-    char arg2[] = "--config";
-    // subCliName is empty because argv[1] (-la) is a flag
-    char arg3[] = R"({"callerTokenId":1, "callerPid":1, "uid":20020026, "gid":20020026,
-        "challenge":"c", "appIdentifier":"20020026", "bundleName":"b", "cliName":"cli", "subCliName":"",
-        "name":"abcdef0123456789"})";
-    char arg4[] = "--cmd";
-    char arg5[] = "ls";
-    char arg6[] = "-la";
-    char *argv[] = {arg0, arg1, arg2, arg3, arg4, arg5, arg6, nullptr};
-    int ret = exec.ParseArguments(7, argv);
-    EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_TRUE(exec.HasDeleteRequested());
-}
-
-/**
  * @tc.name: ParseArguments016
  * @tc.desc: ParseArguments with --cmd argv where argv[1] is a flag (-v) but
  *           config.subCliName is non-empty, should return CMD_INVALID
@@ -435,16 +367,15 @@ HWTEST_F(ClawSandboxExecTest, ParseArguments020, TestSize.Level0)
     SandboxExec exec;
     char arg0[] = "claw_sandbox";
     char arg1[] = "--config";
-    // subCliName is empty because argv[1] (-d) is a flag
+    // subCliName is empty because argv[1] (-v) is a flag
     char arg2[] = R"({"callerTokenId":1, "callerPid":1, "uid":20020026, "gid":20020026, "challenge":"c",
         "appIdentifier":"20020026", "bundleName":"b", "cliName":"cli", "subCliName":""})";
     char arg3[] = "--cmd";
     char arg4[] = "ls";
-    char arg5[] = "-d";
+    char arg5[] = "-v";
     char *argv[] = {arg0, arg1, arg2, arg3, arg4, arg5, nullptr};
     int ret = exec.ParseArguments(6, argv);
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
-    EXPECT_FALSE(exec.HasDeleteRequested());
     EXPECT_FALSE(exec.HasHelpRequested());
 }
 
@@ -470,7 +401,6 @@ HWTEST_F(ClawSandboxExecTest, ParseArguments021, TestSize.Level0)
     int ret = exec.ParseArguments(6, argv);
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
     EXPECT_FALSE(exec.HasHelpRequested());
-    EXPECT_FALSE(exec.HasDeleteRequested());
 }
 
 /**
@@ -556,7 +486,6 @@ HWTEST_F(ClawSandboxExecTest, ParseArguments025, TestSize.Level0)
     int ret = exec.ParseArguments(6, argv);
     EXPECT_EQ(SANDBOX_SUCCESS, ret);
     EXPECT_FALSE(exec.HasHelpRequested());
-    EXPECT_FALSE(exec.HasDeleteRequested());
 }
 
 /**

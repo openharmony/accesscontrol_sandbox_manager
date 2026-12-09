@@ -34,6 +34,10 @@ namespace OHOS {
 namespace AccessControl {
 namespace SANDBOX {
 
+// Value of a cgroup limit knob when the caller asked for none: the session still
+// gets its own cgroup, it is just not restricted by it.
+constexpr const char *CGROUP_LIMIT_MAX = "max";
+
 /**
  * @brief Sandbox configuration parsed from --config JSON
  */
@@ -68,9 +72,13 @@ struct SandboxConfig {
     std::string appIdentifier;             // App identifier (must parse as a u64)
     uint64_t appIdentifierU64 = 0;         // Numeric form of appIdentifier; set by ParseConfig
     std::string subjectId;                 // Subject ID for the SAF tool-credential request
-    std::string bundleName;                // Bundle name for <PackageName> substitution
+    std::string bundleName;                // Bundle name; also a cgroup path component
     std::string currentUserId;             // Current user ID for <currentUserId> substitution
-    std::string name;                      // Optional hex sandbox name (max 64 chars)
+    // Cgroup limits. Absent from the config means "max": the session is placed in
+    // its own cgroup but not restricted by it.
+    std::string memoryLimit = CGROUP_LIMIT_MAX;   // "max" or decimal bytes (max 32 chars)
+    std::string pidLimit = CGROUP_LIMIT_MAX;      // "max" or decimal pids (max 16 chars)
+    std::string name;                      // Optional session id: alnum, '_' or '-'; empty to generate
     std::string workdir;                   // Optional working directory (max 1024 chars)
     std::map<std::string, std::string> env; // Optional environment variables
     Policy policy;                         // Optional path access policy

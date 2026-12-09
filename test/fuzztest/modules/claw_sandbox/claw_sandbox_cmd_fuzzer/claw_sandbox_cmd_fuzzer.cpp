@@ -43,10 +43,6 @@ int SandboxManager::Execute()
 {
     return SANDBOX_SUCCESS;
 }
-int SandboxManager::DeleteSandboxDir()
-{
-    return SANDBOX_SUCCESS;
-}
 } // namespace SANDBOX
 } // namespace AccessControl
 } // namespace OHOS
