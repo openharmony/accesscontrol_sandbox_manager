@@ -330,15 +330,15 @@ int SandboxManager::ParsePermissionJson(cJSON *root)
 int SandboxManager::ParsePermissionSectionJson(cJSON *perm)
 {
     if (cJSON_IsObject(perm)) {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission section as object");
+        SANDBOX_LOGD("DEC debug parse permission section as object");
         return ParsePermissionObjectJson(perm);
     }
     if (cJSON_IsArray(perm)) {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission section as array, count=%{public}d",
+        SANDBOX_LOGD("DEC debug parse permission section as array, count=%{public}d",
             cJSON_GetArraySize(perm));
         return ParsePermissionArrayJson(perm);
     }
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission section skip, invalid or missing");
+    SANDBOX_LOGD("DEC debug parse permission section skip, invalid or missing");
     return SANDBOX_SUCCESS;
 }
 
@@ -403,16 +403,16 @@ int SandboxManager::ParseSinglePermissionItem(cJSON *permItem)
 int SandboxManager::ParseSinglePermissionArrayItem(cJSON *permItem)
 {
     if (!cJSON_IsObject(permItem)) {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission array item skip, non-object");
+        SANDBOX_LOGD("DEC debug parse permission array item skip, non-object");
         return SANDBOX_SUCCESS;
     }
 
     cJSON *name = cJSON_GetObjectItem(permItem, "name");
     if (!cJSON_IsString(name) || name->valuestring == nullptr || name->valuestring[0] == '\0') {
-        SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission array item skip, missing name");
+        SANDBOX_LOGD("DEC debug parse permission array item skip, missing name");
         return SANDBOX_SUCCESS;
     }
-    SANDBOX_LOGD("[DEBUG INFO] DEC debug parse permission array item, permission=%{public}s", name->valuestring);
+    SANDBOX_LOGD("DEC debug parse permission array item, permission=%{public}s", name->valuestring);
     return ParseSinglePermissionConfig(permItem, name->valuestring, true);
 }
 

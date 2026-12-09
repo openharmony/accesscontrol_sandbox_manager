@@ -122,6 +122,16 @@ enum SandboxError : int {
     // above, which that path also uses) because the device state is now a mix of
     // old and new; the caller has to be told which is which.
     SANDBOX_ERR_SET_POLICY_PARTIAL     = -50,
+
+    /* ---- sandbox session liveness: -51 .. -52 ----------------------------- */
+    // Another live sandbox holds the liveness lock for this session id, so the
+    // launch is refused rather than sharing its root. Distinct from
+    // SANDBOX_ERR_PATH_EXISTS, which is a leftover root with no live holder.
+    SANDBOX_ERR_SESSION_ALREADY_ACTIVE = -51,
+    // Placing the sandbox in its memory or pids cgroup, or applying a limit,
+    // failed. Only raised when a limit was asked for; without one the cgroup
+    // placement is best-effort accounting.
+    SANDBOX_ERR_RESOURCE_LIMIT_FAILED  = -52,
 };
 
 /*
