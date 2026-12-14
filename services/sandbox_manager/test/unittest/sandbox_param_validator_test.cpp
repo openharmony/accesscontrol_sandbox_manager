@@ -21,8 +21,6 @@
 #include "sandbox_manager_const.h"
 #include "sandbox_manager_err_code.h"
 #include "policy_info.h"
-#include "policy_info_manager.h"
-#include "share_files.h"
 
 using namespace testing::ext;
 
@@ -161,7 +159,7 @@ HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_Normalize_004, TestSize.
 
 /**
  * @tc.name: ValidateGenericPath_Normalize_005
- * @tc.desc: Path with trailing slash is rejected (strict mode: not already normalized)
+ * @tc.desc: Trailing slash is trimmed internally and accepted
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -169,14 +167,26 @@ HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_Normalize_005, TestSize.
 {
     int32_t result = SandboxParamValidator::ValidateGenericPath(
         "/storage/Users/currentUser/Desktop/");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
 }
 
-/* ---- ValidateGenericPath: backslash paths (legal on Linux) ---- */
+/**
+ * @tc.name: ValidateGenericPath_RootPath_001
+ * @tc.desc: Root path "/" is allowed
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_RootPath_001, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath("/");
+    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
+}
+
+/* ---- ValidateGenericPath: backslash paths (not allowed) ---- */
 
 /**
  * @tc.name: ValidateGenericPath_Backslash_001
- * @tc.desc: Path with backslash in filename passes (backslash is legal on Linux)
+ * @tc.desc: Path with backslash in filename is rejected
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -184,12 +194,12 @@ HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_Backslash_001, TestSize.
 {
     int32_t result = SandboxParamValidator::ValidateGenericPath(
         "/storage/Users/currentUser\\appdata");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
+    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
 }
 
 /**
  * @tc.name: ValidateGenericPath_Backslash_002
- * @tc.desc: Path with double backslash at end passes
+ * @tc.desc: Path with double backslash at end is rejected
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -197,6 +207,72 @@ HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_Backslash_002, TestSize.
 {
     int32_t result = SandboxParamValidator::ValidateGenericPath(
         "/storage/Users/currentUser/appdata\\\\");
+    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
+}
+
+/**
+ * @tc.name: ValidateGenericPath_TrailingSlash_002
+ * @tc.desc: Path with double trailing slashes is trimmed internally and accepted
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_TrailingSlash_002, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath(
+        "/storage/Users/currentUser/Desktop//");
+    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
+}
+
+/**
+ * @tc.name: ValidateGenericPath_TrailingSlash_003
+ * @tc.desc: Path with triple trailing slashes is trimmed internally and accepted
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_TrailingSlash_003, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath(
+        "/storage/Users/currentUser/Desktop///");
+    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
+}
+
+/* ---- ValidateGenericPath: '//' anywhere (not allowed) ---- */
+
+/**
+ * @tc.name: ValidateGenericPath_DoubleSlash_001
+ * @tc.desc: Path with '//' in the middle is rejected
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_DoubleSlash_001, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath(
+        "/storage/Users//currentUser/appdata");
+    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
+}
+
+/**
+ * @tc.name: ValidateGenericPath_DoubleSlash_002
+ * @tc.desc: Path starting with '//' is rejected
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_DoubleSlash_002, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath(
+        "//storage/Users/currentUser");
+    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
+}
+
+/**
+ * @tc.name: ValidateGenericPath_DoubleSlash_003
+ * @tc.desc: Bare '//' trims to the root path and is accepted
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(SandboxParamValidatorTest, ValidateGenericPath_DoubleSlash_003, TestSize.Level1)
+{
+    int32_t result = SandboxParamValidator::ValidateGenericPath("//");
     EXPECT_EQ(SANDBOX_MANAGER_OK, result);
 }
 
@@ -722,581 +798,145 @@ HWTEST_F(SandboxParamValidatorTest, ValidateDenyMode_016, TestSize.Level1)
             OperateMode::DENY_INHERIT_MODE | OperateMode::DENY_SET_MODE | OperateMode::DENY_SET_ALL_MODE));
 }
 
-/* ---- ValidateBasicPathRules: valid paths pass ---- */
+/* ---- ValidatePolicyInfo: write-family composite ---- */
 
 /**
- * @tc.name: ValidateBasicPathRules_Valid_001
- * @tc.desc: Normal /storage/Users/currentUser path passes
+ * @tc.name: ValidatePolicyInfo_Valid_001
+ * @tc.desc: Normal path with a plain read mode passes the write composite
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Valid_001, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/Desktop/1.txt");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_Valid_002
- * @tc.desc: Non-/storage/ prefix path passes (whitelist)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Valid_002, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/data/storage/el2/base/files/1.txt");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/* ---- ValidateBasicPathRules: illegal paths rejected ---- */
-
-/**
- * @tc.name: ValidateBasicPathRules_Reject_001
- * @tc.desc: /storage is rejected (ROOT_PATH)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Reject_001, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules("/storage");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_Reject_002
- * @tc.desc: /storage/Users/101 rejected (3rd segment != currentUser)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Reject_002, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules("/storage/Users/101");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_Reject_003
- * @tc.desc: /storage/Users/currentUser/appdata rejected (exact appdata)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Reject_003, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/appdata");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_Reject_004
- * @tc.desc: /storage/Users/currentUser/appdata/el2 rejected (appdata prefix <= 6 segments)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Reject_004, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/appdata/el2");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/* ---- ValidateBasicPathRules: GAP #5 case-variant appdata rejected ---- */
-
-/**
- * @tc.name: ValidateBasicPathRules_GAP5_001
- * @tc.desc: /storage/Users/currentUser/Appdata rejected (GAP #5: case mismatch)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_GAP5_001, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/Appdata");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_GAP5_002
- * @tc.desc: /storage/Users/currentUser/APPDATA rejected (GAP #5: case mismatch)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_GAP5_002, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/APPDATA");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_GAP5_003
- * @tc.desc: /storage/Users/currentUser/AppData rejected (GAP #5: case mismatch)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_GAP5_003, TestSize.Level1)
-{
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(
-        "/storage/Users/currentUser/AppData");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/* ---- ValidateBasicPathRules: abnormal extensions ---- */
-
-/**
- * @tc.name: ValidateBasicPathRules_Abnormal_001
- * @tc.desc: /storage/./ normalizes to /storage (ROOT_PATH) and is rejected
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Abnormal_001, TestSize.Level1)
-{
-    std::string normalized = SandboxParamValidator::NormalizePath("/storage/./");
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(normalized);
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/**
- * @tc.name: ValidateBasicPathRules_Abnormal_002
- * @tc.desc: /storage/../ normalizes to / and passes (whitelist)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateBasicPathRules_Abnormal_002, TestSize.Level1)
-{
-    std::string normalized = SandboxParamValidator::NormalizePath("/storage/../");
-    int32_t result = SandboxParamValidator::ValidateBasicPathRules(normalized);
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/* ---- ValidateExtendedPathRules: SELF_PATH bundleName check ---- */
-
-/**
- * @tc.name: ValidateExtendedPathRules_Valid_001
- * @tc.desc: SELF_PATH with matching bundleName passes
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateExtendedPathRules_Valid_001, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/appdata/el2/base/com.test/files/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::SELF_PATH;
-    int32_t result = SandboxParamValidator::ValidateExtendedPathRules(
-        100, "/storage/Users/currentUser/appdata/el2/base/com.test/files/1.txt",
-        policy, "com.test");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/**
- * @tc.name: ValidateExtendedPathRules_Valid_002
- * @tc.desc: SELF_PATH with empty bundleName passes (skips bundleName check)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateExtendedPathRules_Valid_002, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/Desktop/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::SELF_PATH;
-    int32_t result = SandboxParamValidator::ValidateExtendedPathRules(
-        100, "/storage/Users/currentUser/Desktop/1.txt", policy, "");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/**
- * @tc.name: ValidateExtendedPathRules_Valid_003
- * @tc.desc: Non-/storage/ prefix path passes (whitelist, no components > MAX_CHECK_COM_NUM)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateExtendedPathRules_Valid_003, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfo_Valid_001, TestSize.Level1)
 {
     PolicyInfo policy;
     policy.path = "/data/storage/el2/base/files/1.txt";
     policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::UNKNOWN;
-    int32_t result = SandboxParamValidator::ValidateExtendedPathRules(
-        100, "/data/storage/el2/base/files/1.txt", policy, "");
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, SandboxParamValidator::ValidatePolicyInfo(policy));
 }
 
 /**
- * @tc.name: ValidateExtendedPathRules_Reject_001
- * @tc.desc: SELF_PATH with mismatched bundleName rejected
+ * @tc.name: ValidatePolicyInfo_Backslash_001
+ * @tc.desc: A backslash in the path is rejected (new path spec)
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, ValidateExtendedPathRules_Reject_001, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfo_Backslash_001, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/appdata/el2/base/com.test/files/1.txt";
+    policy.path = "/data/storage/el2/base/files/a\\b.txt";
     policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::SELF_PATH;
-    int32_t result = SandboxParamValidator::ValidateExtendedPathRules(
-        100, "/storage/Users/currentUser/appdata/el2/base/com.test/files/1.txt",
-        policy, "com.other");
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/* ---- CheckPathWithinBundleName tests ---- */
-
-/**
- * @tc.name: CheckPathWithinBundleName_001
- * @tc.desc: Empty bundleName returns false
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinBundleName_001, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users", "currentUser", "appdata",
-        "el2", "base", "com.test", "files"};
-    EXPECT_FALSE(SandboxParamValidator::CheckPathWithinBundleName(components, ""));
+    EXPECT_EQ(SandboxRetType::INVALID_PATH, SandboxParamValidator::ValidatePolicyInfo(policy));
 }
 
 /**
- * @tc.name: CheckPathWithinBundleName_002
- * @tc.desc: Matching bundleName at position 6 returns true
+ * @tc.name: ValidatePolicyInfo_MixedMode_001
+ * @tc.desc: Mixed normal/deny mode bits are rejected at write entries
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinBundleName_002, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users", "currentUser", "appdata",
-        "el2", "base", "com.test", "files"};
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinBundleName(components, "com.test"));
-}
-
-/**
- * @tc.name: CheckPathWithinBundleName_003
- * @tc.desc: Mismatched bundleName returns false
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinBundleName_003, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users", "currentUser", "appdata",
-        "el2", "base", "com.test", "files"};
-    EXPECT_FALSE(SandboxParamValidator::CheckPathWithinBundleName(components, "com.other"));
-}
-
-/**
- * @tc.name: CheckPathWithinBundleName_004
- * @tc.desc: Too few components (<=6) returns false
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinBundleName_004, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users", "currentUser", "appdata"};
-    EXPECT_FALSE(SandboxParamValidator::CheckPathWithinBundleName(components, "com.test"));
-}
-
-/* ---- ValidateTempPolicy: scenario validator for temporary policies ---- */
-
-/**
- * @tc.name: ValidateTempPolicy_Valid_001
- * @tc.desc: Temp policy mode=READ path=/storage/Users/currentUser/Desktop/1.txt passes
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateTempPolicy_Valid_001, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/Desktop/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::SELF_PATH;
-    SetInfo setInfo;
-    setInfo.bundleName = "com.test.demo";
-    setInfo.userId = 100;
-    int32_t result = SandboxParamValidator::ValidateTempPolicy(policy, setInfo);
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-}
-
-/**
- * @tc.name: ValidateTempPolicy_InvalidMode_001
- * @tc.desc: Temp policy mode=DENY_READ (32) fails ValidateTempMode
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateTempPolicy_InvalidMode_001, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/Desktop/1.txt";
-    policy.mode = OperateMode::DENY_READ_MODE;
-    policy.type = PolicyType::SELF_PATH;
-    SetInfo setInfo;
-    setInfo.bundleName = "com.test.demo";
-    setInfo.userId = 100;
-    int32_t result = SandboxParamValidator::ValidateTempPolicy(policy, setInfo);
-    EXPECT_EQ(SandboxRetType::INVALID_MODE, result);
-}
-
-/**
- * @tc.name: ValidateTempPolicy_InvalidPath_001
- * @tc.desc: Temp policy path=/storage fails ValidateBasicPathRules (ROOT_PATH)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateTempPolicy_InvalidPath_001, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/storage";
-    policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::UNKNOWN;
-    SetInfo setInfo;
-    setInfo.bundleName = "";
-    setInfo.userId = 100;
-    int32_t result = SandboxParamValidator::ValidateTempPolicy(policy, setInfo);
-    EXPECT_EQ(SandboxRetType::INVALID_PATH, result);
-}
-
-/* ---- ValidateActivationPolicy: scenario validator for policy activation ---- */
-
-/**
- * @tc.name: ValidateActivationPolicy_Valid_001
- * @tc.desc: Activation mode=READ path=/data/storage/el2/base/files/1.txt passes
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateActivationPolicy_Valid_001, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfo_MixedMode_001, TestSize.Level1)
 {
     PolicyInfo policy;
     policy.path = "/data/storage/el2/base/files/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    policy.type = PolicyType::UNKNOWN;
-    bool isMediaPath = true;
-    int32_t result = SandboxParamValidator::ValidateActivationPolicy(policy, isMediaPath);
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-    EXPECT_FALSE(isMediaPath);
+    policy.mode = OperateMode::READ_MODE | OperateMode::DENY_READ_MODE;
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, SandboxParamValidator::ValidatePolicyInfo(policy));
 }
 
 /**
- * @tc.name: ValidateActivationPolicy_InvalidMode_001
- * @tc.desc: Activation mode=DENY_READ (32) fails - GAP #4: deny bits not allowed
+ * @tc.name: ValidatePolicyInfo_MediaMode_001
+ * @tc.desc: Media paths only carry READ or READ|WRITE at write entries
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, ValidateActivationPolicy_InvalidMode_001, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfo_MediaMode_001, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/data/storage/el2/base/files/1.txt";
-    policy.mode = OperateMode::DENY_READ_MODE;
-    policy.type = PolicyType::UNKNOWN;
-    bool isMediaPath = false;
-    int32_t result = SandboxParamValidator::ValidateActivationPolicy(policy, isMediaPath);
-    EXPECT_EQ(SandboxRetType::INVALID_MODE, result);
-}
-
-/**
- * @tc.name: ValidateActivationPolicy_Valid_002
- * @tc.desc: Activation mode=CREATE (4) passes validation
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, ValidateActivationPolicy_Valid_002, TestSize.Level1)
-{
-    PolicyInfo policy;
-    policy.path = "/data/storage/el2/base/files/1.txt";
+    policy.path = "/data/storage/el2/media/Photo/1/1.jpg";
     policy.mode = OperateMode::CREATE_MODE;
-    policy.type = PolicyType::UNKNOWN;
-    bool isMediaPath = false;
-    int32_t result = SandboxParamValidator::ValidateActivationPolicy(policy, isMediaPath);
-    EXPECT_EQ(SANDBOX_MANAGER_OK, result);
-    EXPECT_FALSE(isMediaPath);
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, SandboxParamValidator::ValidatePolicyInfo(policy));
 }
 
-/* ---- CheckPathWithinShareMap: share map path check ---- */
+/* ---- ValidatePolicyInfoCompatible: query-family composite (mode range lock) ---- */
 
 /**
- * @tc.name: CheckPathWithinShareMap_001
- * @tc.desc: Non-appdata path returns true (does not enter share map check)
+ * @tc.name: ValidatePolicyInfoCompatible_Range_001
+ * @tc.desc: Query entries accept the classic deny bits as lookup keys
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinShareMap_001, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfoCompatible_Range_001, TestSize.Level1)
 {
     PolicyInfo policy;
     policy.path = "/data/storage/el2/base/files/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinShareMap(100, policy.path, policy));
+    policy.mode = OperateMode::DENY_READ_MODE;
+    EXPECT_EQ(SANDBOX_MANAGER_OK, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
+    policy.mode = OperateMode::DENY_WRITE_MODE;
+    EXPECT_EQ(SANDBOX_MANAGER_OK, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
+    policy.mode = OperateMode::READ_MODE | OperateMode::DENY_READ_MODE;
+    EXPECT_EQ(SANDBOX_MANAGER_OK, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
 }
 
 /**
- * @tc.name: CheckPathWithinShareMap_002
- * @tc.desc: Non-storage path returns true (does not enter share map check)
+ * @tc.name: ValidatePolicyInfoCompatible_Range_002
+ * @tc.desc: Modes outside [READ_MODE, DENY_WRITE_MODE] are rejected
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinShareMap_002, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfoCompatible_Range_002, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/data/test/file.txt";
-    policy.mode = OperateMode::WRITE_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinShareMap(100, policy.path, policy));
+    policy.path = "/data/storage/el2/base/files/1.txt";
+    policy.mode = 0;
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
+    policy.mode = OperateMode::DENY_WRITE_MODE + 1;
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
 }
 
 /**
- * @tc.name: CheckPathWithinShareMap_003
- * @tc.desc: Appdata path with no share config returns true (SHARE_BUNDLE_UNSET -> allowed)
+ * @tc.name: ValidatePolicyInfoCompatible_MediaMode_001
+ * @tc.desc: Media-illegal modes pass the query composite - PolicyInfoManager's
+ *           media handling keeps the historical whole-call error shape
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinShareMap_003, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidatePolicyInfoCompatible_MediaMode_001, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/appdata/el2/base/com.test/files/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinShareMap(100, policy.path, policy));
+    policy.path = "/data/storage/el2/media/Photo/1/1.jpg";
+    policy.mode = OperateMode::DENY_READ_MODE;
+    EXPECT_EQ(SANDBOX_MANAGER_OK, SandboxParamValidator::ValidatePolicyInfoCompatible(policy));
 }
 
+/* ---- ValidateDenyPolicyInfo: deny composite ---- */
+
 /**
- * @tc.name: CheckPathWithinShareMap_004
- * @tc.desc: Appdata path with WRITE mode and no share config returns true
+ * @tc.name: ValidateDenyPolicyInfo_MixedMode_001
+ * @tc.desc: Deny policy with mixed normal/deny mode bits is rejected
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinShareMap_004, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidateDenyPolicyInfo_MixedMode_001, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/appdata/el2/base/com.demo/haps/entry/files/2.txt";
-    policy.mode = OperateMode::WRITE_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinShareMap(100, policy.path, policy));
+    policy.path = "/data/storage/el2/base/files/1.txt";
+    policy.mode = OperateMode::DENY_READ_MODE | OperateMode::READ_MODE;
+    int32_t result = SandboxParamValidator::ValidateDenyPolicyInfo(policy);
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, result);
 }
 
 /**
- * @tc.name: CheckPathWithinShareMap_005
- * @tc.desc: Path with storage but not appdata returns true
+ * @tc.name: ValidateDenyPolicyInfo_MediaMode_001
+ * @tc.desc: Deny bits on a media path violate the media mode rule
  * @tc.type: FUNC
  * @tc.require:
  */
-HWTEST_F(SandboxParamValidatorTest, CheckPathWithinShareMap_005, TestSize.Level1)
+HWTEST_F(SandboxParamValidatorTest, ValidateDenyPolicyInfo_MediaMode_001, TestSize.Level1)
 {
     PolicyInfo policy;
-    policy.path = "/storage/Users/currentUser/Desktop/1.txt";
-    policy.mode = OperateMode::READ_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckPathWithinShareMap(100, policy.path, policy));
-}
-
-/* ---- CheckShareMode ---- */
-
-/**
- * @tc.name: CheckShareMode_001
- * @tc.desc: SHARE_BUNDLE_UNSET returns true (bundle has no share config, allow access)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckShareMode_001, TestSize.Level1)
-{
-    EXPECT_TRUE(SandboxParamValidator::CheckShareMode(SHARE_BUNDLE_UNSET,
-        OperateMode::READ_MODE, "/test/path", "com.test"));
-}
-
-/**
- * @tc.name: CheckShareMode_002
- * @tc.desc: SHARE_PATH_UNSET returns false (path has no share config, deny access)
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckShareMode_002, TestSize.Level1)
-{
-    EXPECT_FALSE(SandboxParamValidator::CheckShareMode(SHARE_PATH_UNSET,
-        OperateMode::READ_MODE, "/test/path", "com.test"));
-}
-
-/**
- * @tc.name: CheckShareMode_003
- * @tc.desc: Mode mismatch (permission & mode != mode) returns false
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckShareMode_003, TestSize.Level1)
-{
-    uint32_t permission = OperateMode::WRITE_MODE;
-    EXPECT_FALSE(SandboxParamValidator::CheckShareMode(permission,
-        OperateMode::READ_MODE, "/test/path", "com.test"));
-}
-
-/**
- * @tc.name: CheckShareMode_004
- * @tc.desc: Mode match (permission & mode == mode) returns true
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, CheckShareMode_004, TestSize.Level1)
-{
-    uint32_t permission = OperateMode::READ_MODE | OperateMode::WRITE_MODE;
-    EXPECT_TRUE(SandboxParamValidator::CheckShareMode(permission,
-        OperateMode::READ_MODE, "/test/path", "com.test"));
-}
-
-/* ---- RemoveClonePrefix ---- */
-
-/**
- * @tc.name: RemoveClonePrefix_001
- * @tc.desc: Bundle name without clone prefix is returned unchanged
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, RemoveClonePrefix_001, TestSize.Level1)
-{
-    EXPECT_EQ("com.test.demo", SandboxParamValidator::RemoveClonePrefix("com.test.demo"));
-}
-
-/**
- * @tc.name: RemoveClonePrefix_002
- * @tc.desc: Bundle name with "+clone-N+" prefix is stripped
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, RemoveClonePrefix_002, TestSize.Level1)
-{
-    EXPECT_EQ("com.test.demo", SandboxParamValidator::RemoveClonePrefix("+clone-1+com.test.demo"));
-}
-
-/**
- * @tc.name: RemoveClonePrefix_003
- * @tc.desc: Bundle name with clone prefix but no terminating '+' is returned unchanged
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, RemoveClonePrefix_003, TestSize.Level1)
-{
-    EXPECT_EQ("+clone-1com.test.demo", SandboxParamValidator::RemoveClonePrefix("+clone-1com.test.demo"));
-}
-
-/* ---- GenerateMaskedPath ---- */
-
-/**
- * @tc.name: GenerateMaskedPath_001
- * @tc.desc: Components count too small (<= SUB_PATH_SEGMENT) returns "invalid_path"
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, GenerateMaskedPath_001, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users"};
-    EXPECT_EQ("invalid_path", SandboxParamValidator::GenerateMaskedPath(components));
-}
-
-/**
- * @tc.name: GenerateMaskedPath_002
- * @tc.desc: Normal components produce a masked path containing "***"
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(SandboxParamValidatorTest, GenerateMaskedPath_002, TestSize.Level1)
-{
-    std::vector<std::string> components = {"storage", "Users", "currentUser", "appdata",
-        "el2", "base", "com.test", "files"};
-    std::string result = SandboxParamValidator::GenerateMaskedPath(components);
-    EXPECT_FALSE(result.empty());
-    EXPECT_NE("invalid_path", result);
-    EXPECT_TRUE(result.find("***") != std::string::npos);
+    policy.path = "/data/storage/el2/media/Photo/1/1.jpg";
+    policy.mode = OperateMode::DENY_READ_MODE;
+    int32_t result = SandboxParamValidator::ValidateDenyPolicyInfo(policy);
+    EXPECT_EQ(SandboxRetType::INVALID_MODE, result);
 }
 
 } // namespace SandboxManager

@@ -61,6 +61,8 @@ private:
     void SetQueryResult(struct SandboxPolicyInfo &info, size_t offset, size_t i, std::vector<uint32_t> &result);
     int32_t SetPolicyToMac(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
         MacParams &macParams, int32_t cmd);
+    int32_t SetValidatedPolicyToMac(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
+        MacParams &macParams, int32_t cmd);
     int32_t UnSetPolicyToMac(uint32_t tokenId, const PolicyInfo &policy, int32_t cmd);
     int32_t fd_ = -1;
     bool isMacSupport_ = false;

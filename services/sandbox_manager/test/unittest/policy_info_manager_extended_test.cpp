@@ -430,7 +430,7 @@ HWTEST_F(NewPolicyTests, GetMediaPoliciesTest, TestSize.Level0)
     if (!policies.empty()) {
         // Check that the path is set correctly for media policies
         EXPECT_EQ("/data/storage/el2/media", policies[0].path);
-        
+
         // The mode should be a combination of READ_MODE and WRITE_MODE based on the input permissions
         int32_t expectedMode = 0;
         for (const auto& perm : photoPermissionTypes) {
@@ -485,9 +485,9 @@ HWTEST_F(NewPolicyTests, GetPersistPolicyTest, TestSize.Level0)
     // Step 4: Verify the retrieved policy
     std::vector<PolicyInfo> retrievedPolicies;
     policyRawData.Unmarshalling(retrievedPolicies);
-    
+
     EXPECT_GT(retrievedPolicies.size(), 0); // At least one policy should be retrieved
-    
+
     // Find the specific policy we added
     bool foundTestPolicy = false;
     for (const auto& retrievedPolicy : retrievedPolicies) {
@@ -521,7 +521,7 @@ HWTEST_F(NewPolicyTests, GetMediaPoliciesFailedTest, TestSize.Level0)
 
     // Note: We are not granting any permissions to this token ID, so when GetPhotoUriPersistPermission
     // is called, it should return an error or empty list
-    
+
     // Step 1: Call GetMediaPolicies to retrieve media policies for a token that has no permissions
     int32_t getResult = PolicyInfoManager::GetInstance().GetMediaPolicies(testTokenId, policies);
     // The function should return OK but the policies vector should remain empty
@@ -557,7 +557,7 @@ HWTEST_F(NewPolicyTests, GetPersistPolicyTest_EmptyResults, TestSize.Level0)
 
 /**
  * @tc.name: FilterValidPolicyTest001
- * @tc.desc: Test FilterValidPolicy with all valid policies
+ * @tc.desc: Test CollectValidUserGrantPolicies with all valid policies
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -569,7 +569,8 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest001, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(0u, invalidNum);
     ASSERT_EQ(2u, validPolicies.size());
@@ -579,7 +580,7 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest001, TestSize.Level0)
 
 /**
  * @tc.name: FilterValidPolicyTest002
- * @tc.desc: Test FilterValidPolicy with all invalid policies (bad mode)
+ * @tc.desc: Test CollectValidUserGrantPolicies with all invalid policies (bad mode)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -591,7 +592,8 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest002, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(2u, invalidNum);
     EXPECT_EQ(0u, validPolicies.size());
@@ -601,7 +603,7 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest002, TestSize.Level0)
 
 /**
  * @tc.name: FilterValidPolicyTest003
- * @tc.desc: Test FilterValidPolicy with all invalid policies (empty path)
+ * @tc.desc: Test CollectValidUserGrantPolicies with all invalid policies (empty path)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -613,7 +615,8 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest003, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(1u, invalidNum);
     ASSERT_EQ(1u, validPolicies.size());
@@ -623,7 +626,7 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest003, TestSize.Level0)
 
 /**
  * @tc.name: FilterValidPolicyTest004
- * @tc.desc: Test FilterValidPolicy with mixed valid/invalid policies
+ * @tc.desc: Test CollectValidUserGrantPolicies with mixed valid/invalid policies
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -637,7 +640,8 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest004, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(2u, invalidNum);
     ASSERT_EQ(2u, validPolicies.size());
@@ -649,7 +653,7 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest004, TestSize.Level0)
 
 /**
  * @tc.name: FilterValidPolicyTest005
- * @tc.desc: Test FilterValidPolicy with empty input
+ * @tc.desc: Test CollectValidUserGrantPolicies with empty input
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -658,7 +662,8 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest005, TestSize.Level0)
     std::vector<PolicyInfo> policies;
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(0u, invalidNum);
     EXPECT_EQ(0u, validPolicies.size());
@@ -666,7 +671,7 @@ HWTEST_F(NewPolicyTests, FilterValidPolicyTest005, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest001
- * @tc.desc: Test FilterValidPolicy with allowed path prefixes (exact match)
+ * @tc.desc: Test CollectValidUserGrantPolicies with allowed path prefixes (exact match)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -681,7 +686,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest001, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(0u, invalidNum);
     ASSERT_EQ(5u, validPolicies.size());
@@ -692,7 +698,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest001, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest002
- * @tc.desc: Test FilterValidPolicy with allowed path sub-paths (prefix + /)
+ * @tc.desc: Test CollectValidUserGrantPolicies with allowed path sub-paths (prefix + /)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -707,7 +713,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest002, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(0u, invalidNum);
     ASSERT_EQ(5u, validPolicies.size());
@@ -715,7 +722,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest002, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest003
- * @tc.desc: Test FilterValidPolicy with disallowed paths (not in allowed list)
+ * @tc.desc: Test CollectValidUserGrantPolicies with disallowed paths (not in allowed list)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -729,7 +736,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest003, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(4u, invalidNum);
     EXPECT_EQ(0u, validPolicies.size());
@@ -740,7 +748,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest003, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest004
- * @tc.desc: Test FilterValidPolicy with path that looks like allowed prefix but is not (false prefix)
+ * @tc.desc: Test CollectValidUserGrantPolicies with path that looks like allowed prefix but is not (false prefix)
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -754,7 +762,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest004, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(4u, invalidNum);
     EXPECT_EQ(0u, validPolicies.size());
@@ -765,7 +774,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest004, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest005
- * @tc.desc: Test FilterValidPolicy with mixed allowed and disallowed paths
+ * @tc.desc: Test CollectValidUserGrantPolicies with mixed allowed and disallowed paths
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -780,7 +789,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest005, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(2u, invalidNum);
     ASSERT_EQ(3u, validPolicies.size());
@@ -793,7 +803,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest005, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest006
- * @tc.desc: Test FilterValidPolicy with allowed path but trailing slash
+ * @tc.desc: Test CollectValidUserGrantPolicies with allowed path but trailing slash
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -806,7 +816,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest006, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(0u, invalidNum);
     ASSERT_EQ(3u, validPolicies.size());
@@ -814,7 +825,7 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest006, TestSize.Level0)
 
 /**
  * @tc.name: IsAllowedPathTest007
- * @tc.desc: Test FilterValidPolicy with empty path and non-existent path
+ * @tc.desc: Test CollectValidUserGrantPolicies with empty path and non-existent path
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -828,7 +839,8 @@ HWTEST_F(NewPolicyTests, IsAllowedPathTest007, TestSize.Level0)
     };
     std::vector<uint32_t> results;
     std::vector<PolicyInfo> validPolicies;
-    uint32_t invalidNum = PolicyInfoManager::GetInstance().FilterValidPolicy(policies, results, validPolicies);
+    uint32_t invalidNum =
+        PolicyInfoManager::GetInstance().CollectValidUserGrantPolicies(policies, results, validPolicies);
 
     EXPECT_EQ(4u, invalidNum);
     EXPECT_EQ(0u, validPolicies.size());

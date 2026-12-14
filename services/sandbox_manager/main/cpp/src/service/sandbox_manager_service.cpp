@@ -15,6 +15,8 @@
 
 #include "sandbox_manager_service.h"
 
+#include "policy_info_manager_interface.h"
+
 #include <cctype>
 #include <cinttypes>
 #include <cstddef>
@@ -224,7 +226,7 @@ int32_t SandboxManagerService::CleanPersistPolicyByPath(const std::vector<std::s
         SANDBOXMANAGER_LOG_ERROR(LABEL, "clean persist failed, get user id failed error=%{public}d", ret);
         return INVALID_PARAMTER;
     }
-    return PolicyInfoManager::GetInstance().CleanPolicyByUserId(userId, filePathList);
+    return PolicyInfoManagerInterface::GetInstance().CleanPolicyByUserId(userId, filePathList);
 }
 
 int32_t SandboxManagerService::CleanPolicyByUserId(uint32_t userId, const std::vector<std::string> &filePathList)
@@ -240,7 +242,7 @@ int32_t SandboxManagerService::CleanPolicyByUserId(uint32_t userId, const std::v
         LOGE_WITH_REPORT(LABEL, "FilePath vector empty");
         return INVALID_PARAMTER;
     }
-    return PolicyInfoManager::GetInstance().CleanPolicyByUserId(userId, filePathList);
+    return PolicyInfoManagerInterface::GetInstance().CleanPolicyByUserId(userId, filePathList);
 }
 
 int32_t SandboxManagerService::SetPolicyByBundleName(const std::string &bundleName, int32_t appCloneIndex,
@@ -282,7 +284,7 @@ int32_t SandboxManagerService::SetPolicyByBundleName(const std::string &bundleNa
     setInfo.bundleName = bundleName;
     setInfo.userId = userId;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    ret = PolicyInfoManager::GetInstance().SetPolicy(tokenId, policyRawData, policyFlag, result, setInfo);
+    ret = PolicyInfoManagerInterface::GetInstance().SetPolicy(tokenId, policyRawData, policyFlag, result, setInfo);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -305,7 +307,7 @@ int32_t SandboxManagerService::PersistPolicy(const PolicyVecRawData &policyRawDa
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().AddPolicy(callingTokenId, policyRawData, result, flag);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().AddPolicy(callingTokenId, policyRawData, result, flag);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -324,7 +326,7 @@ int32_t SandboxManagerService::UnPersistPolicy(
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().RemovePolicy(callingTokenId, policyRawData, result);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().RemovePolicy(callingTokenId, policyRawData, result);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -358,13 +360,13 @@ int32_t SandboxManagerService::UnPersistPolicy(uint32_t tokenId)
     }
 
     // Remove all policies associated with the token ID
-    if (!PolicyInfoManager::GetInstance().RemoveBundlePolicy(tokenId)) {
+    if (!PolicyInfoManagerInterface::GetInstance().RemoveBundlePolicy(tokenId)) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "UnPersistPolicy failed for tokenId=%{public}u", tokenId);
         return SANDBOX_MANAGER_DB_ERR;
     }
 
     // Also unset all policies by token
-    int32_t ret = PolicyInfoManager::GetInstance().UnSetAllPolicyByToken(tokenId);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().UnSetAllPolicyByToken(tokenId);
     if (ret != 0) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "UnSetAllPolicyByToken failed for tokenId=%{public}u, error=%{public}d",
             tokenId, ret);
@@ -372,7 +374,7 @@ int32_t SandboxManagerService::UnPersistPolicy(uint32_t tokenId)
     }
 
     // Remove all UGC permission records for this tokenId
-    PolicyInfoManager::GetInstance().RemoveUgcPermissionByTokenId(tokenId);
+    PolicyInfoManagerInterface::GetInstance().RemoveUgcPermissionByTokenId(tokenId);
 
     if (tokenType == ATokenTypeEnum::TOKEN_HAP) {
         ret = KillProcessForPermissionUpdate(tokenId);
@@ -414,7 +416,7 @@ int32_t SandboxManagerService::PersistPolicyByTokenId(
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().AddPolicy(tokenId, policyRawData, result, flag);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().AddPolicy(tokenId, policyRawData, result, flag);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -466,7 +468,7 @@ int32_t SandboxManagerService::UnPersistPolicyByTokenId(
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().RemovePolicy(tokenId, policyRawData, result);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().RemovePolicy(tokenId, policyRawData, result);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -515,7 +517,7 @@ int32_t SandboxManagerService::SetPolicy(uint32_t tokenId, const PolicyVecRawDat
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().SetPolicy(tokenId, policyRawData, policyFlag,
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().SetPolicy(tokenId, policyRawData, policyFlag,
         result, setInfo);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
@@ -543,7 +545,7 @@ int32_t SandboxManagerService::SetDenyPolicy(uint32_t tokenId, const PolicyVecRa
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    ret = PolicyInfoManager::GetInstance().SetDenyPolicy(tokenId, policyRawData, result, userId);
+    ret = PolicyInfoManagerInterface::GetInstance().SetDenyPolicy(tokenId, policyRawData, result, userId);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -568,7 +570,7 @@ int32_t SandboxManagerService::UnSetPolicy(uint32_t tokenId, const PolicyInfoPar
         return INVALID_PARAMTER;
     }
 
-    return PolicyInfoManager::GetInstance().UnSetPolicy(tokenId, policyParcel.policyInfo);
+    return PolicyInfoManagerInterface::GetInstance().UnSetPolicy(tokenId, policyParcel.policyInfo);
 }
 
 int32_t SandboxManagerService::UnSetDenyPolicy(uint32_t tokenId, const PolicyInfoParcel &policyParcel)
@@ -584,7 +586,7 @@ int32_t SandboxManagerService::UnSetDenyPolicy(uint32_t tokenId, const PolicyInf
         return INVALID_PARAMTER;
     }
 
-    return PolicyInfoManager::GetInstance().UnSetDenyPolicy(tokenId, policyParcel.policyInfo);
+    return PolicyInfoManagerInterface::GetInstance().UnSetDenyPolicy(tokenId, policyParcel.policyInfo);
 }
 
 int32_t SandboxManagerService::SetPolicyAsync(uint32_t tokenId, const PolicyVecRawData &policyRawData,
@@ -617,7 +619,7 @@ int32_t SandboxManagerService::CheckPolicy(uint32_t tokenId, const PolicyVecRawD
 
     std::vector<bool> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().CheckPolicy(tokenId, policyRawData, result);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().CheckPolicy(tokenId, policyRawData, result);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -648,7 +650,7 @@ int32_t SandboxManagerService::StartAccessingPolicy(const PolicyVecRawData &poli
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    ret = PolicyInfoManager::GetInstance().StartAccessingPolicy(callingTokenId,
+    ret = PolicyInfoManagerInterface::GetInstance().StartAccessingPolicy(callingTokenId,
         policyRawData, result, userId, timestamp);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
@@ -668,7 +670,7 @@ int32_t SandboxManagerService::StopAccessingPolicy(
 
     std::vector<uint32_t> result;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().StopAccessingPolicy(callingTokenId, policyRawData, result);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().StopAccessingPolicy(callingTokenId, policyRawData, result);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -692,7 +694,7 @@ int32_t SandboxManagerService::CheckPersistPolicy(
 
     std::vector<uint32_t> matchResult;
     // Use batch-processing version - pass PolicyVecRawData directly without full unmarshalling
-    int32_t ret = PolicyInfoManager::GetInstance().MatchPolicy(tokenId, policyRawData, matchResult);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().MatchPolicy(tokenId, policyRawData, matchResult);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -720,7 +722,7 @@ int32_t SandboxManagerService::StartAccessingByTokenId(uint32_t tokenId, uint64_
     if (ret != 0) {
         return INVALID_PARAMTER;
     }
-    return PolicyInfoManager::GetInstance().StartAccessingByTokenId(tokenId, userId, timestamp);
+    return PolicyInfoManagerInterface::GetInstance().StartAccessingByTokenId(tokenId, userId, timestamp);
 }
 
 int32_t SandboxManagerService::UnSetAllPolicyByToken(uint32_t tokenId, uint64_t timestamp)
@@ -734,7 +736,7 @@ int32_t SandboxManagerService::UnSetAllPolicyByToken(uint32_t tokenId, uint64_t 
         LOGE_WITH_REPORT(LABEL, "Invalid Tokenid.");
         return INVALID_PARAMTER;
     }
-    return PolicyInfoManager::GetInstance().UnSetAllPolicyByToken(tokenId, timestamp);
+    return PolicyInfoManagerInterface::GetInstance().UnSetAllPolicyByToken(tokenId, timestamp);
 }
 
 int32_t SandboxManagerService::GetPersistPolicy(uint32_t tokenId, PolicyVecRawData &policyRawData)
@@ -762,12 +764,12 @@ int32_t SandboxManagerService::GetPersistPolicy(uint32_t tokenId, PolicyVecRawDa
         return INVALID_PARAMTER;
     }
 
-    return PolicyInfoManager::GetInstance().GetPersistPolicy(tokenId, policyRawData);
+    return PolicyInfoManagerInterface::GetInstance().GetPersistPolicy(tokenId, policyRawData);
 }
 
 bool SandboxManagerService::Initialize()
 {
-    PolicyInfoManager::GetInstance().Init();
+    PolicyInfoManagerInterface::GetInstance().Init();
     AddSystemAbilityListener(COMMON_EVENT_SERVICE_ID);
     return true;
 }
@@ -996,7 +998,7 @@ bool SandboxManagerService::PackageChangedEventAction(const SystemAbilityOnDeman
     if (ret != SANDBOX_MANAGER_OK) {
         return false;
     }
-    ret = PolicyInfoManager::GetInstance().CleanPolicyByPackageChanged(bundleName, userId, changedAppIndex);
+    ret = PolicyInfoManagerInterface::GetInstance().CleanPolicyByPackageChanged(bundleName, userId, changedAppIndex);
     if (ret != SANDBOX_MANAGER_OK) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "%{public}s clean policy failed", bundleName.c_str());
         return false;
@@ -1088,11 +1090,11 @@ bool SandboxManagerService::PackageRemoveEventAction(const SystemAbilityOnDemand
     }
 
     // Remove bundle policy
-    if (PolicyInfoManager::GetInstance().RemoveBundlePolicy(tokenId) == false) {
+    if (PolicyInfoManagerInterface::GetInstance().RemoveBundlePolicy(tokenId) == false) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "RemoveBundlePolicy failed, tokenID = %{public}u.", tokenId);
         return false;
     }
-    PolicyInfoManager::GetInstance().RemoveUgcPermissionByTokenId(tokenId);
+    PolicyInfoManagerInterface::GetInstance().RemoveUgcPermissionByTokenId(tokenId);
     SANDBOXMANAGER_LOG_INFO(LABEL, "RemoveBundlePolicy, tokenID = %{public}u.", tokenId);
     return true;
 }
@@ -1197,7 +1199,7 @@ int32_t SandboxManagerService::GetSharedDirectoryInfo(SharedDirectoryInfoVecRawD
     int32_t userId = GetOsAccountLocalIdFromUid(IPCSkeleton::GetCallingUid());
 
     std::vector<SharedDirectoryInfo> result;
-    int32_t ret = PolicyInfoManager::GetInstance().GetSharedDirectoryInfo(result, userId);
+    int32_t ret = PolicyInfoManagerInterface::GetInstance().GetSharedDirectoryInfo(result, userId);
     if (ret != SANDBOX_MANAGER_OK) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "GetSharedDirectoryInfo failed, ret=%{public}d", ret);
         return ret;
@@ -1223,7 +1225,7 @@ int32_t SandboxManagerService::GrantSharedDirectoryPermission()
     }
     int32_t userId = GetOsAccountLocalIdFromUid(IPCSkeleton::GetCallingUid());
 
-    return PolicyInfoManager::GetInstance().GrantSharedDirectoryPermission(callingTokenId, userId);
+    return PolicyInfoManagerInterface::GetInstance().GrantSharedDirectoryPermission(callingTokenId, userId);
 }
 
 int32_t SandboxManagerService::RevokeSharedDirectoryPermission()
@@ -1241,7 +1243,7 @@ int32_t SandboxManagerService::RevokeSharedDirectoryPermission()
     }
     int32_t userId = GetOsAccountLocalIdFromUid(IPCSkeleton::GetCallingUid());
 
-    return PolicyInfoManager::GetInstance().RevokeSharedDirectoryPermission(callingTokenId, userId);
+    return PolicyInfoManagerInterface::GetInstance().RevokeSharedDirectoryPermission(callingTokenId, userId);
 }
 
 int32_t SandboxManagerService::GrantPermissionByUser(uint32_t tokenId, const PolicyVecRawData &policyRawData)
@@ -1272,7 +1274,7 @@ int32_t SandboxManagerService::GrantPermissionByUser(uint32_t tokenId, const Pol
         SANDBOXMANAGER_LOG_ERROR(LABEL, "Policies is empty");
         return INVALID_PARAMTER;
     }
-    return PolicyInfoManager::GetInstance().GrantPermissionByUser(tokenId, policies);
+    return PolicyInfoManagerInterface::GetInstance().GrantPermissionByUser(tokenId, policies);
 }
 
 int32_t SandboxManagerService::RevokePermissionByUser(uint32_t tokenId, const PolicyVecRawData &policyRawData)
@@ -1304,7 +1306,7 @@ int32_t SandboxManagerService::RevokePermissionByUser(uint32_t tokenId, const Po
         return INVALID_PARAMTER;
     }
     bool statusChanged = false;
-    ret = PolicyInfoManager::GetInstance().RevokePermissionByUser(tokenId, policies, statusChanged);
+    ret = PolicyInfoManagerInterface::GetInstance().RevokePermissionByUser(tokenId, policies, statusChanged);
     if (ret != SANDBOX_MANAGER_OK) {
         return ret;
     }
@@ -1357,7 +1359,7 @@ int32_t SandboxManagerService::GetStatusByPermission(const Uint32VecRawData &tok
         }
     }
     std::vector<PermissionStatusInfo> result;
-    ret = PolicyInfoManager::GetInstance().GetStatusByPermission(tokenIdList, result);
+    ret = PolicyInfoManagerInterface::GetInstance().GetStatusByPermission(tokenIdList, result);
     if (ret != SANDBOX_MANAGER_OK) {
         SANDBOXMANAGER_LOG_ERROR(LABEL, "GetStatusByPermission failed, ret=%{public}d", ret);
         return ret;

@@ -21,6 +21,7 @@ sandbox_manager_service_src = [
   "../main/cpp/src/service/sandbox_stats_reporter.cpp",
   "../main/cpp/src/sensitive/sandbox_manager_event_subscriber.cpp",
   "../main/cpp/src/service/policy_info_manager.cpp",
+  "../main/cpp/src/service/policy_info_manager_interface.cpp",
   "../main/cpp/src/service/policy_trie.cpp",
   "../main/cpp/src/database/sandbox_manager_rdb.cpp",
   "../main/cpp/src/database/sandbox_manager_rdb_open_callback.cpp",
@@ -204,6 +205,7 @@ ohos_unittest("libsandbox_policy_test") {
   include_dirs += sandbox_manager_service_mock_include
 
   sources = [
+    "unittest/policy_info_manager_interface_test.cpp",
     "unittest/policy_info_manager_test.cpp",
     "unittest/policy_info_manager_extended_test.cpp",
     "unittest/sandbox_param_validator_test.cpp",
@@ -273,6 +275,9 @@ ohos_unittest("libsandbox_macadapter_test") {
   include_dirs = [
     "mock/include",
     "${sandbox_manager_path}/services/sandbox_manager/main/cpp/include/mac",
+    "${sandbox_manager_path}/services/sandbox_manager/main/cpp/include/utils",
+    "${sandbox_manager_path}/services/sandbox_manager/main/cpp/include/service",
+    "${sandbox_manager_path}/services/sandbox_manager/main/cpp/include/media",
     "${sandbox_manager_path}/interfaces/inner_api/sandbox_manager/include",
   ]
 
@@ -288,7 +293,9 @@ ohos_unittest("libsandbox_macadapter_test") {
     "access_token:libtoken_setproc",
     "c_utils:utils",
     "config_policy:configpolicy_util",
+    "data_share:datashare_consumer",
     "hilog:libhilog",
+    "media_library:media_permission_helper",
     "cJSON:cjson"
   ]
 
@@ -296,6 +303,7 @@ ohos_unittest("libsandbox_macadapter_test") {
     "unittest/mac_adapter_test.cpp",
     "mock/src/dec_test.cpp",
     "${sandbox_manager_path}/services/sandbox_manager/main/cpp/src/mac/mac_adapter.cpp",
+    "${sandbox_manager_path}/services/sandbox_manager/main/cpp/src/utils/sandbox_param_validator.cpp",
   ]
 
   configs = [ "${sandbox_manager_path}/config:coverage_flags" ]

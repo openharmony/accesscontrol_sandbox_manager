@@ -277,6 +277,41 @@ HWTEST_F(MacAdapterTestCase, MacAdapterTestCase007, TestSize.Level0)
     EXPECT_EQ(DestroyByTokenid(TOKEN_ID_NEW_RULE, 0), 0);
 }
 #endif
+
+/**
+ * @tc.name: MacAdapterDefenseCheck001
+ * @tc.desc: MAC defense check rejects ill-formed paths per item without kernel dispatch
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(MacAdapterTestCase, MacAdapterDefenseCheck001, TestSize.Level0)
+{
+    const uint64_t defenseTokenId = 123;
+    const int32_t defenseUserId = 100;
+    MacAdapter macAdapter;
+    macAdapter.Init();
+
+    std::vector<PolicyInfo> policies = {
+        {"relative/path", OperateMode::READ_MODE},
+        {"/valid//double", OperateMode::READ_MODE},
+        {"..", OperateMode::READ_MODE},
+        {"/a/../b", OperateMode::READ_MODE},
+    };
+    std::vector<uint32_t> result(policies.size(), static_cast<uint32_t>(SandboxRetType::OPERATE_SUCCESSFULLY));
+    MacParams macParams = {defenseTokenId, 0, 0, defenseUserId};
+
+    int32_t ret = macAdapter.SetSandboxPolicy(policies, result, macParams);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+    for (size_t i = 0; i < result.size(); ++i) {
+        EXPECT_EQ(static_cast<uint32_t>(SandboxRetType::INVALID_PATH), result[i]);
+    }
+
+    ret = macAdapter.SetDenyPolicy(policies, result, macParams);
+    EXPECT_EQ(SANDBOX_MANAGER_OK, ret);
+    for (size_t i = 0; i < result.size(); ++i) {
+        EXPECT_EQ(static_cast<uint32_t>(SandboxRetType::INVALID_PATH), result[i]);
+    }
+}
 } // SandboxManager
 } // AccessControl
 } // OHOS
