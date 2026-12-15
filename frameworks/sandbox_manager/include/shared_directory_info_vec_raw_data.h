@@ -21,6 +21,7 @@
 #include <vector>
 #include "securec.h"
 #include "policy_info.h"
+#include "raw_data_common.h"
 #include "sandbox_manager_err_code.h"
 #include "sandbox_manager_dfx_helper.h"
 
@@ -30,24 +31,18 @@ namespace SandboxManager {
 
 const uint32_t SHARED_DIRECTORY_VEC_MAX_NUM = 10000;
 
-struct SharedDirectoryInfoVecRawData {
-    uint32_t size = 0;
-    const void* data = nullptr;
-    std::string serializedData;
-
+struct SharedDirectoryInfoVecRawData : RawDataBase {
     int32_t Marshalling(const std::vector<SharedDirectoryInfo> &in)
     {
         std::stringstream ss;
         uint32_t infoNum = static_cast<uint32_t>(in.size());
         if (infoNum > SHARED_DIRECTORY_VEC_MAX_NUM) {
-            std::string error = "Marshalling SharedDirectoryInfo: invalid count, too large.";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Marshalling SharedDirectoryInfo: invalid count, too large.");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         ss.write(reinterpret_cast<const char *>(&infoNum), sizeof(infoNum));
         if (ss.fail()) {
-            std::string error = "Marshalling SharedDirectoryInfo: write infoNum failed.";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Marshalling SharedDirectoryInfo: write infoNum failed.");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
 
@@ -62,8 +57,7 @@ struct SharedDirectoryInfoVecRawData {
 
             ss.write(reinterpret_cast<const char *>(&in[i].permissionMode), sizeof(in[i].permissionMode));
             if (ss.fail()) {
-                std::string error = "Marshalling SharedDirectoryInfo: write data failed.";
-                SandboxManagerDfxHelper::WriteExceptionBranch(error);
+                ReportRawDataError("Marshalling SharedDirectoryInfo: write data failed.");
                 return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
             }
         }
@@ -83,8 +77,7 @@ struct SharedDirectoryInfoVecRawData {
         uint32_t infoNum = 0;
         ss.read(reinterpret_cast<char *>(&infoNum), sizeof(infoNum));
         if (ss.fail() || ss.eof() || (infoNum > SHARED_DIRECTORY_VEC_MAX_NUM)) {
-            std::string error = "Unmarshalling SharedDirectoryInfo: invalid count";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Unmarshalling SharedDirectoryInfo: invalid count");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
 
@@ -126,19 +119,9 @@ struct SharedDirectoryInfoVecRawData {
         }
 
         if (ret != SANDBOX_MANAGER_OK) {
-            std::string error = "Unmarshalling SharedDirectoryInfo error";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Unmarshalling SharedDirectoryInfo error");
         }
         return ret;
-    }
-
-    int32_t RawDataCpy (const void* inData)
-    {
-        std::stringstream ss;
-        ss.write(reinterpret_cast<const char *>(inData), size);
-        serializedData = ss.str();
-        data = reinterpret_cast<const void *>(serializedData.data());
-        return SANDBOX_MANAGER_OK;
     }
 };
 

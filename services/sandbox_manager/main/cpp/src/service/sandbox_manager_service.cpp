@@ -811,7 +811,7 @@ void SandboxManagerService::DelayUnloadService()
     if (!InitDelayUnloadHandler()) {
         return;
     }
-    auto task = [this]() {
+    auto task = []() {
         auto samgrProxy = OHOS::SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
         if (samgrProxy == nullptr) {
             SANDBOXMANAGER_LOG_ERROR(LABEL, "Get samgr failed.");

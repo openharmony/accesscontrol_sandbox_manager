@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 #include "data_size_report_adapter.h"
+#include <atomic>
 #include <thread>
 #include <vector>
 #include <sys/statfs.h>
@@ -33,7 +34,7 @@ static const std::string USER_DATA_DIR = "/data";
 static constexpr uint64_t INVALID_SIZE = 0;
 static const double UNITS = 1024.0;
 static const long ONE_DAY = 24 * 60 * 60;
-static time_t g_lastTime = 0;
+static std::atomic<time_t> g_lastTime = 0;
 }
 
 double GetPartitionRemainSize(const std::string& path)
@@ -67,11 +68,15 @@ void ReportUserDataSize()
         SANDBOXMANAGER_LOG_ERROR(LABEL, "nowTime get failed!");
         return;
     }
-    if (GetInterval(g_lastTime, nowTime)) {
-        g_lastTime = nowTime;
-        std::thread task(ReportTask);
-        task.join();
+    time_t lastTime = g_lastTime.load();
+    if (!GetInterval(lastTime, nowTime)) {
+        return;
     }
+    if (!g_lastTime.compare_exchange_strong(lastTime, nowTime)) {
+        return;
+    }
+    std::thread task(ReportTask);
+    task.join();
 }
 } // namespace SandboxManager
 } // namespace AccessControl

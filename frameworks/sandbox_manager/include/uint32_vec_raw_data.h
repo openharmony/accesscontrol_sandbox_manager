@@ -16,16 +16,13 @@
 #ifndef UINT32_VEC_RAW_DATA_H
 #define UINT32_VEC_RAW_DATA_H
 #include <sstream>
+#include "raw_data_common.h"
 #include "sandbox_manager_err_code.h"
 
 namespace OHOS {
 namespace AccessControl {
 namespace SandboxManager {
-struct Uint32VecRawData {
-    uint32_t size;
-    const void* data;
-    std::string serializedData;
-
+struct Uint32VecRawData : RawDataBase {
     int32_t Marshalling(const std::vector<uint32_t> &in)
     {
         std::stringstream ss;
@@ -46,20 +43,19 @@ struct Uint32VecRawData {
         ss.write(reinterpret_cast<const char *>(data), size);
         uint32_t valueNum = 0;
         ss.read(reinterpret_cast<char *>(&valueNum), sizeof(valueNum));
+        if (ss.fail() || valueNum > (size - sizeof(valueNum)) / sizeof(uint32_t)) {
+            ReportRawDataError("Unmarshalling Uint32VecRawData: invalid count");
+            return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
+        }
         for (uint32_t i = 0; i < valueNum; i++) {
             uint32_t value;
             ss.read(reinterpret_cast<char *>(&value), sizeof(value));
+            if (ss.fail()) {
+                ReportRawDataError("Unmarshalling Uint32VecRawData: read failed");
+                return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
+            }
             out.emplace_back(value);
         }
-        return SANDBOX_MANAGER_OK;
-    }
-
-    int32_t RawDataCpy(const void* inData)
-    {
-        std::stringstream ss;
-        ss.write(reinterpret_cast<const char *>(inData), size);
-        serializedData = ss.str();
-        data = reinterpret_cast<const void *>(serializedData.data());
         return SANDBOX_MANAGER_OK;
     }
 };
