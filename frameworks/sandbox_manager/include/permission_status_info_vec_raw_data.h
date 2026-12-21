@@ -20,6 +20,7 @@
 #include <sstream>
 #include "securec.h"
 #include "policy_info.h"
+#include "raw_data_common.h"
 #include "sandbox_manager_err_code.h"
 #include "sandbox_manager_dfx_helper.h"
 
@@ -29,17 +30,7 @@ namespace SandboxManager {
 
 const uint32_t PERMISSION_STATUS_INFO_VEC_MAX_NUM = 10000;
 
-struct PermissionStatusInfoVecRawData {
-    uint32_t size = 0;
-    const void* data = nullptr;
-    std::string serializedData;
-
-    static void ReportError(const std::string &msg)
-    {
-        std::string error = msg;
-        SandboxManagerDfxHelper::WriteExceptionBranch(error);
-    }
-
+struct PermissionStatusInfoVecRawData : RawDataBase {
     static void WriteSingleInfo(std::stringstream &ss, const PermissionStatusInfo &info)
     {
         ss.write(reinterpret_cast<const char *>(&info.tokenId), sizeof(info.tokenId));
@@ -86,7 +77,7 @@ struct PermissionStatusInfoVecRawData {
     {
         uint32_t infoNum = static_cast<uint32_t>(in.size());
         if (infoNum > PERMISSION_STATUS_INFO_VEC_MAX_NUM) {
-            ReportError("Marshalling PermissionStatusInfo: too large.");
+            ReportRawDataError("Marshalling PermissionStatusInfo: too large.");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         std::stringstream ss;
@@ -95,7 +86,7 @@ struct PermissionStatusInfoVecRawData {
             WriteSingleInfo(ss, in[i]);
         }
         if (ss.fail()) {
-            ReportError("Marshalling PermissionStatusInfo: write failed.");
+            ReportRawDataError("Marshalling PermissionStatusInfo: write failed.");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         serializedData = ss.str();
@@ -112,26 +103,17 @@ struct PermissionStatusInfoVecRawData {
         uint32_t infoNum = 0;
         ss.read(reinterpret_cast<char *>(&infoNum), sizeof(infoNum));
         if (ss.fail() || ss.eof() || infoNum > PERMISSION_STATUS_INFO_VEC_MAX_NUM) {
-            ReportError("Unmarshalling PermissionStatusInfo: invalid count");
+            ReportRawDataError("Unmarshalling PermissionStatusInfo: invalid count");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         for (uint32_t i = 0; i < infoNum; i++) {
             PermissionStatusInfo info;
             if (ReadSingleInfo(ss, ssLength, info) != SANDBOX_MANAGER_OK) {
-                ReportError("Unmarshalling PermissionStatusInfo error");
+                ReportRawDataError("Unmarshalling PermissionStatusInfo error");
                 return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
             }
             out.push_back(info);
         }
-        return SANDBOX_MANAGER_OK;
-    }
-
-    int32_t RawDataCpy(const void* inData)
-    {
-        std::stringstream ss;
-        ss.write(reinterpret_cast<const char *>(inData), size);
-        serializedData = ss.str();
-        data = reinterpret_cast<const void *>(serializedData.data());
         return SANDBOX_MANAGER_OK;
     }
 };

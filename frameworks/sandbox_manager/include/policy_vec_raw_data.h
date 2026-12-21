@@ -20,6 +20,7 @@
 #include <sstream>
 #include "securec.h"
 #include "policy_info.h"
+#include "raw_data_common.h"
 #include "sandbox_manager_err_code.h"
 #include "sandbox_manager_dfx_helper.h"
 #include "sandbox_manager_log.h"
@@ -28,11 +29,7 @@ namespace OHOS {
 namespace AccessControl {
 namespace SandboxManager {
 const uint32_t POLICY_VEC_MAX_NUM = 300000;
-struct PolicyVecRawData {
-    uint32_t size;
-    const void* data;
-    std::string serializedData;
-
+struct PolicyVecRawData : RawDataBase {
     int32_t Marshalling(const std::vector<PolicyInfo> &in)
     {
         std::stringstream ss;
@@ -60,8 +57,7 @@ struct PolicyVecRawData {
         uint32_t policyNum = 0;
         ss.read(reinterpret_cast<char *>(&policyNum), sizeof(policyNum));
         if (ss.fail() || ss.eof() || (policyNum > POLICY_VEC_MAX_NUM)) {
-            std::string error = "Unmarshalling policy too big";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Unmarshalling policy too big");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         for (uint32_t i = 0; i < policyNum; i++) {
@@ -96,19 +92,9 @@ struct PolicyVecRawData {
         }
 
         if (ret != SANDBOX_MANAGER_OK) {
-            std::string error = "Unmarshalling policy error";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Unmarshalling policy error");
         }
         return ret;
-    }
-
-    int32_t RawDataCpy(const void* inData)
-    {
-        std::stringstream ss;
-        ss.write(reinterpret_cast<const char *>(inData), size);
-        serializedData = ss.str();
-        data = reinterpret_cast<const void *>(serializedData.data());
-        return SANDBOX_MANAGER_OK;
     }
 };
 
@@ -127,8 +113,7 @@ public:
         }
 
         if (policyCount_ > POLICY_VEC_MAX_NUM) {
-            std::string error = "PolicyVecBatchReader: policy count too large";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("PolicyVecBatchReader: policy count too large");
             return;
         }
         isValid_ = true;
@@ -155,8 +140,7 @@ private:
     int32_t ReadTo(void *dest, size_t size)
     {
         if (remainingSize_ < size || memcpy_s(dest, size, dataPtr_, size) != 0) {
-            std::string error = "Fail to read from data";
-            SandboxManagerDfxHelper::WriteExceptionBranch(error);
+            ReportRawDataError("Fail to read from data");
             return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
         }
         dataPtr_ += size;
@@ -175,8 +159,7 @@ private:
             }
 
             if (pathLen > remainingSize_) {
-                std::string error = "ReadPolicies: pathLen exceeds remaining data";
-                SandboxManagerDfxHelper::WriteExceptionBranch(error);
+                ReportRawDataError("ReadPolicies: pathLen exceeds remaining data");
                 return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
             }
 

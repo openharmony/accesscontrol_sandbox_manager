@@ -16,16 +16,13 @@
 #ifndef BOOL_VEC_RAW_DATA_H
 #define BOOL_VEC_RAW_DATA_H
 #include <sstream>
+#include "raw_data_common.h"
 #include "sandbox_manager_err_code.h"
 
 namespace OHOS {
 namespace AccessControl {
 namespace SandboxManager {
-struct BoolVecRawData {
-    uint32_t size;
-    const void* data;
-    std::string serializedData;
-
+struct BoolVecRawData : RawDataBase {
     int32_t Marshalling(const std::vector<bool> &in)
     {
         std::stringstream ss;
@@ -48,21 +45,20 @@ struct BoolVecRawData {
         ss.write(reinterpret_cast<const char *>(data), size);
         uint32_t valueNum = 0;
         ss.read(reinterpret_cast<char *>(&valueNum), sizeof(valueNum));
+        if (ss.fail() || valueNum > (size - sizeof(valueNum)) / sizeof(char)) {
+            ReportRawDataError("Unmarshalling BoolVecRawData: invalid count");
+            return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
+        }
         for (uint32_t i = 0; i < valueNum; i++) {
             char value;
             ss.read(&value, sizeof(value));
+            if (ss.fail()) {
+                ReportRawDataError("Unmarshalling BoolVecRawData: read failed");
+                return SANDBOX_MANAGER_SERVICE_PARCEL_ERR;
+            }
             bool bitValue = value == '1' ? true : false;
             out.emplace_back(bitValue);
         }
-        return SANDBOX_MANAGER_OK;
-    }
-
-    int32_t RawDataCpy(const void* inData)
-    {
-        std::stringstream ss;
-        ss.write(reinterpret_cast<const char *>(inData), size);
-        serializedData = ss.str();
-        data = reinterpret_cast<const void *>(serializedData.data());
         return SANDBOX_MANAGER_OK;
     }
 };
