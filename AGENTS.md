@@ -54,7 +54,7 @@ Sandbox Manager is an OpenHarmony SystemAbility that **persists, validates, and 
 
 ## 3. Knowledge Base & Routing
 
-§3.1 索引外部知识库；§3.2 指向仓内子 `AGENTS.md`；§3.3 按术语定位权威源。
+§3.1 索引外部知识库；§3.2 指向仓内子 `AGENTS.md`；§3.3 按术语定位事实来源。
 
 ### 3.1 Knowledge base index (`abilitykit_sdd`)
 
@@ -127,7 +127,7 @@ Before editing files under the following directories, read their sub-`AGENTS.md`
 
 ### 3.3 Vocabulary-based routing
 
-> 下表只做**术语 → 权威源**定位，不复述取值（取值以权威源为准）。
+> 下表只做**术语 → 事实来源**定位，不复述取值（取值以来源定义为准）。
 
 | Term / abbreviation | Authoritative definition | Use when |
 | --- | --- | --- |
@@ -239,11 +239,11 @@ accesscontrol_sandbox_manager/
 
 ---
 
-## 7. Authoritative sources (本文件不复述)
+## 7. Source of truth (本文件不复述)
 
-> 接口签名、错误码、枚举位值、限值、生命周期流程、DFX 事件字段**均不在本文件复述**。需要细节时按下表打开权威源；代码与知识库不一致时以代码为准，并同步修正知识库规格。改动契约时须三处同步：**头文件 → KB 规格 → 引用它的场景文件**。
+> 接口签名、错误码、枚举位值、限值、生命周期流程、DFX 事件字段**均不在本文件复述**。需要细节时按下表打开来源定义；代码与知识库不一致时以代码为准，并同步修正知识库规格。改动契约时须三处同步：**头文件 → KB 规格 → 引用它的场景文件**。
 
-| 需要确认的事实 | 代码权威源 | 规格（`abilitykit_sdd/...`） |
+| 需要确认的事实 | 代码来源 | 规格（`abilitykit_sdd/...`） |
 | --- | --- | --- |
 | 接口签名与调用形态 | `interfaces/inner_api/sandbox_manager/include/sandbox_manager_kit.h` | `3_scenarios/<族>/*.md` |
 | 接口 × 权限矩阵 | `sandbox_manager_service.cpp::CheckPermission` + `sandbox_manager_const.h` | `2_capabilities/permission_gate.md` |
