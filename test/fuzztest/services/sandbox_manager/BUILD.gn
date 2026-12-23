@@ -55,5 +55,9 @@ group("fuzztest") {
     "grantpermissionbyuserstub_fuzzer:GrantPermissionByUserStubFuzzTest",
     "revokepermissionbyuserstub_fuzzer:RevokePermissionByUserStubFuzzTest",
     "getstatusbypermissionstub_fuzzer:GetStatusByPermissionStubFuzzTest",
+    "volumepreservemanager_fuzzer:VolumePreserveManagerFuzzTest",
+    "sharefiles_fuzzer:ShareFilesFuzzTest",
+    "persistentpreserve_fuzzer:PersistentPreserveFuzzTest",
+    "fullpermissionstub_fuzzer:FullPermissionStubFuzzTest",
   ]
 }
