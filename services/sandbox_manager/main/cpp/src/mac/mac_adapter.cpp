@@ -39,7 +39,9 @@ static constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {
 
 constexpr const char* DEV_NODE = "/dev/dec";
 const size_t MAX_POLICY_NUM = 8;
-const int DEC_POLICY_HEADER_RESERVED = 60;
+const int DEC_POLICY_HEADER_RESERVED = 59;
+
+constexpr uint64_t USER_GRANT_FLAG_BIT = 1ULL << 0;
 
 struct PathInfo {
     char *path = nullptr;
@@ -55,6 +57,8 @@ struct SandboxPolicyInfo {
     uint32_t pathNum = 0;
     int32_t userId = 0;
     int32_t failedReason[MAX_POLICY_NUM];
+    uint32_t flags = 0;
+    uint32_t reservedFlag;
     uint64_t reserved[DEC_POLICY_HEADER_RESERVED];
     bool persist = false;
 };
@@ -74,8 +78,6 @@ struct AuthInfo {
 #define DENY_POLICY_ID 9
 #define DEL_DENY_POLICY_ID 10
 #define GET_MAX_AUTH_ID 13
-#define UGC_RULE_SET 17
-#define DESTROY_UGC_RULE 18
 
 #define SET_POLICY_CMD _IOWR(SANDBOX_IOCTL_BASE, SET_POLICY, struct SandboxPolicyInfo)
 #define UN_SET_POLICY_CMD _IOWR(SANDBOX_IOCTL_BASE, UN_SET_POLICY, struct SandboxPolicyInfo)
@@ -85,8 +87,6 @@ struct AuthInfo {
 #define DEL_DEC_POLICY_BY_USER_CMD _IOWR(SANDBOX_IOCTL_BASE, DEL_POLICY_BY_USER, struct SandboxPolicyInfo)
 #define DENY_DEC_RULE_CMD _IOWR(SANDBOX_IOCTL_BASE, DENY_POLICY_ID, struct SandboxPolicyInfo)
 #define DEL_DENY_DEC_RULE_CMD _IOWR(SANDBOX_IOCTL_BASE, DEL_DENY_POLICY_ID, struct SandboxPolicyInfo)
-#define UGC_RULE_SET_CMD _IOWR(SANDBOX_IOCTL_BASE, UGC_RULE_SET, struct SandboxPolicyInfo)
-#define DESTROY_UGC_RULE_CMD _IOWR(SANDBOX_IOCTL_BASE, DESTROY_UGC_RULE, struct SandboxPolicyInfo)
 #define GET_MAX_AUTH_CMD _IOR(SANDBOX_IOCTL_BASE, GET_MAX_AUTH_ID, struct AuthInfo)
 
 MacAdapter::MacAdapter() {}
@@ -233,6 +233,7 @@ static uint32_t FillInfo(cJSON *root, struct SandboxPolicyInfo &info, int32_t st
         info.pathInfos[i].mode = mode;
         SANDBOXMANAGER_LOG_INFO(LABEL, "path = %{public}s, mode = %{public}x", pathNameJson->valuestring, mode);
     }
+    info.flags |= USER_GRANT_FLAG_BIT;
     return SANDBOX_MANAGER_OK;
 }
 
@@ -361,6 +362,7 @@ int32_t MacAdapter::SetPolicyToMac(const std::vector<PolicyInfo> &policy, std::v
         info.persist = macParams.policyFlag == 1 ? true : false;
         info.timestamp = macParams.timestamp;
         info.userId = macParams.userId;
+        info.flags |= USER_GRANT_FLAG_BIT;
 
         for (size_t i = 0; i < curBatchSize; ++i) {
             info.pathInfos[i].path = const_cast<char *>(policy[offset + i].path.c_str());
@@ -431,12 +433,6 @@ int32_t MacAdapter::SetValidatedPolicyToMac(const std::vector<PolicyInfo> &polic
         validGroup.ScatterInto(result);
     }
     return ret;
-}
-
-int32_t MacAdapter::SetUgcRule(const std::vector<PolicyInfo> &policy, std::vector<uint32_t> &result,
-    MacParams &macParams)
-{
-    return SetPolicyToMac(policy, result, macParams, UGC_RULE_SET_CMD);
 }
 
 #define DEC_ERR_QUERY_RULE_NOT_FOUND 1
@@ -692,28 +688,6 @@ int32_t MacAdapter::DestroySandboxPolicy(uint32_t tokenId, uint64_t timestamp)
 
     if (ioctl(fd_, DESTROY_POLICY_CMD, &info) < 0) {
         LOGE_WITH_REPORT(LABEL, "Destroy policy failed, errno=%{public}d.", errno);
-        return SANDBOX_MANAGER_MAC_IOCTL_ERR;
-    }
-
-    return SANDBOX_MANAGER_OK;
-}
-
-int32_t MacAdapter::DestroyUgcRule(uint32_t tokenId, uint64_t timestamp)
-{
-    SANDBOXMANAGER_LOG_INFO(LABEL, "Destroy ugc rule target:%{public}u timestamp:%{public}" PRIu64 ".", tokenId,
-        timestamp);
-
-    if (fd_ < 0) {
-        SANDBOXMANAGER_LOG_ERROR(LABEL, "Not init yet.");
-        return SANDBOX_MANAGER_MAC_NOT_INIT;
-    }
-
-    struct SandboxPolicyInfo info;
-    info.tokenId = tokenId;
-    info.timestamp = timestamp;
-
-    if (ioctl(fd_, DESTROY_UGC_RULE_CMD, &info) < 0) {
-        LOGE_WITH_REPORT(LABEL, "Destroy ugc rule failed, errno=%{public}d.", errno);
         return SANDBOX_MANAGER_MAC_IOCTL_ERR;
     }
 
