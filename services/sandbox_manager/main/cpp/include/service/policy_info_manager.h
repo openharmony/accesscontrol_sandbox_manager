@@ -431,10 +431,6 @@ private:
         MacParams &macParams, SetPolicyType type);
     int32_t SetPolicyInner(std::vector<PolicyInfo> &validPolicies, std::vector<size_t> &validIndex,
         MacParams &macParams, std::vector<uint32_t> &result, PolicyInfoInner &info);
-    int32_t SetUgcRuleToMac(const std::vector<PolicyInfo> &policies, uint64_t mode,
-        MacParams &macParams, const std::string &caller);
-    void ApplyUgcRuleForPaths(const std::vector<PolicyInfo> &policies, uint64_t mode,
-        MacParams &macParams, const std::string &caller);
     void UpdateUgcRecords(const uint32_t tokenId, const std::vector<PolicyInfo> &validPolicies,
         std::vector<PolicyInfo> &macPolicies, std::vector<GenericValues> &addValues, bool &statusChanged);
     GenericValues BuildUgcRecordValues(const uint32_t tokenId, const PolicyInfo &policy);

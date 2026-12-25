@@ -832,9 +832,6 @@ int32_t PolicyInfoManager::SetPolicy(uint32_t tokenId, const std::vector<PolicyI
         validPolicies.emplace_back(policy[index]);
     }
     MacParams macParams = {tokenId, policyFlag, setInfo.timestamp, userId};
-#ifndef NOT_RESIDENT
-    ApplyUgcRuleForPaths(validPolicies, UGC_ENABLE_MODE | UGC_STATUS_MODE, macParams, "SetPolicy");
-#endif
     PolicyInfoInner info = {invalidNum, policySize, SetPolicyType::NORMAL_POLICY};
     return SetPolicyInner(validPolicies, validIndex, macParams, result, info);
 }
@@ -892,12 +889,6 @@ int32_t PolicyInfoManager::UnSetPolicy(uint32_t tokenId, const PolicyInfo &polic
         SandboxManagerDfxHelper::WriteTempPolicyOperateSucc(OperateTypeEnum::UNSET_POLICY, info);
         return ret;
     }
-#ifndef NOT_RESIDENT
-    {
-        MacParams macParams = {tokenId, 0, 0, 0};
-        ApplyUgcRuleForPaths({policy}, UGC_ENABLE_MODE, macParams, "UnSetPolicy");
-    }
-#endif
     PolicyOperateInfo info(1, 1, 0, 0);
     SandboxManagerDfxHelper::WriteTempPolicyOperateSucc(OperateTypeEnum::UNSET_POLICY, info);
     return ret;
@@ -2083,50 +2074,6 @@ int32_t PolicyInfoManager::RevokeSharedDirectoryPermission(const uint32_t tokenI
     return SANDBOX_MANAGER_OK;
 }
 
-int32_t PolicyInfoManager::SetUgcRuleToMac(const std::vector<PolicyInfo> &policies, uint64_t mode,
-    MacParams &macParams, const std::string &caller)
-{
-    if (!macAdapter_.IsMacSupport()) {
-        return SANDBOX_MANAGER_OK;
-    }
-    std::vector<PolicyInfo> ugcPolicies;
-    ugcPolicies.reserve(policies.size());
-    for (const auto &policy : policies) {
-        PolicyInfo ugcPolicy;
-        ugcPolicy.path = policy.path;
-        ugcPolicy.mode = mode;
-        ugcPolicies.emplace_back(ugcPolicy);
-    }
-    std::vector<uint32_t> ugcResults(ugcPolicies.size(), SANDBOX_MANAGER_OK);
-    int32_t ret = macAdapter_.SetUgcRule(ugcPolicies, ugcResults, macParams);
-    if (ret != SANDBOX_MANAGER_OK) {
-        LOGE_WITH_REPORT(LABEL, "%{public}s SetUgcRule failed, ret=%{public}d", caller.c_str(), ret);
-    }
-    return ret;
-}
-
-void PolicyInfoManager::ApplyUgcRuleForPaths(const std::vector<PolicyInfo> &policies, uint64_t mode,
-    MacParams &macParams, const std::string &caller)
-{
-    static const std::vector<std::string> ugcPaths = {
-        "/storage/Users/currentUser/Desktop",
-        "/storage/Users/currentUser/Documents",
-        "/storage/Users/currentUser/Download",
-    };
-    std::vector<PolicyInfo> ugcPolicies;
-    for (const auto &p : policies) {
-        for (const auto &ugcPath : ugcPaths) {
-            if (p.path == ugcPath) {
-                ugcPolicies.emplace_back(p);
-                break;
-            }
-        }
-    }
-    if (!ugcPolicies.empty()) {
-        SetUgcRuleToMac(ugcPolicies, mode, macParams, caller);
-    }
-}
-
 int32_t PolicyInfoManager::GrantPermissionByUser(const uint32_t tokenId, const std::vector<PolicyInfo> &policies)
 {
     std::vector<PolicyInfo> validPolicies;
@@ -2170,13 +2117,6 @@ int32_t PolicyInfoManager::GrantPermissionByUser(const uint32_t tokenId, const s
         return ret;
     }
 
-#ifndef NOT_RESIDENT
-    ret = SetUgcRuleToMac(validPolicies, UGC_ENABLE_MODE | UGC_STATUS_MODE, macParams, "GrantPermissionByUser");
-    if (ret != SANDBOX_MANAGER_OK) {
-        return ret;
-    }
-#endif
-
     SANDBOXMANAGER_LOG_INFO(LABEL, "GrantPermissionByUser success, granted %{public}zu policies",
         validPolicies.size());
     return SANDBOX_MANAGER_OK;
@@ -2216,14 +2156,6 @@ int32_t PolicyInfoManager::RevokePermissionByUser(const uint32_t tokenId, const 
         std::vector<uint32_t> setResult;
         UnSetPolicy(tokenId, {policy}, setResult);
     }
-
-#ifndef NOT_RESIDENT
-    MacParams macParams = {tokenId, 0, 0, 0};
-    int32_t ugcRet = SetUgcRuleToMac(macPolicies, UGC_ENABLE_MODE, macParams, "RevokePermissionByUser");
-    if (ugcRet != SANDBOX_MANAGER_OK) {
-        ret = ugcRet;
-    }
-#endif
 
     if (ret == SANDBOX_MANAGER_OK) {
         SANDBOXMANAGER_LOG_INFO(LABEL, "RevokePermissionByUser success, revoked %{public}zu policies",
@@ -2313,7 +2245,6 @@ void PolicyInfoManager::RemoveUgcPermissionByTokenId(const uint32_t tokenId)
         SANDBOXMANAGER_LOG_ERROR(LABEL, "RemoveUgcPermissionByTokenId failed, ret=%{public}d", ret);
         return;
     }
-    macAdapter_.DestroyUgcRule(tokenId, 0);
     SANDBOXMANAGER_LOG_INFO(LABEL, "RemoveUgcPermissionByTokenId success, tokenId=%{public}u", tokenId);
 }
 } // namespace SandboxManager

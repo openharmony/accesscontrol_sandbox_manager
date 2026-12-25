@@ -57,10 +57,6 @@ const uint32_t PERSIST_POLICY_BATCH_SIZE = 200000;
 // Aging TTL for volume-removed persisted policies: 30 days in milliseconds
 const int64_t VOLUME_POLICY_AGING_TTL_MS = 30LL * 24 * 60 * 60 * 1000;
 
-// UGC policy mode flag bits used by MAC layer
-constexpr uint64_t UGC_ENABLE_MODE = 1ULL << 12;
-constexpr uint64_t UGC_STATUS_MODE = 1ULL << 13;
-
 inline bool IsMainApp(int32_t appIndex)
 {
     return appIndex == MAIN_MODE_MAIN_APP_INDEX || appIndex == SUB_MODE_MAIN_APP_INDEX;
