@@ -155,6 +155,24 @@
       "target": "/data/app/bin",
       "mount-flags": ["bind", "rec"],
       "check-exists": true
+    },
+    {
+      "source": "/data/hdc",
+      "target": "/data/hdc",
+      "mount-flags": ["bind", "rec"],
+      "check-exists": true
+    },
+    {
+      "source": "/data/log",
+      "target": "/data/log",
+      "mount-flags": ["bind", "rec"],
+      "check-exists": true
+    },
+    {
+      "source": "/log/chr",
+      "target": "/log/chr",
+      "mount-flags": ["bind", "rec"],
+      "check-exists": true
     }
   ],
   "env-policy": {
@@ -167,22 +185,18 @@
   "permission": {
     "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY":[{
       "sandbox-switch": "ON",
-      "gids": [1006],
       "dec-paths": ["/storage/Users/currentUser/Download"]
     }],
     "ohos.permission.READ_WRITE_DESKTOP_DIRECTORY":[{
       "sandbox-switch": "ON",
-      "gids": [1006],
       "dec-paths": ["/storage/Users/currentUser/Desktop"]
     }],
     "ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY":[{
       "sandbox-switch": "ON",
-      "gids": [1006],
       "dec-paths": ["/storage/Users/currentUser/Documents"]
     }],
     "ohos.permission.FILE_ACCESS_MANAGER":[{
       "sandbox-switch": "ON",
-      "gids": [1006],
       "dec-paths": [
         "/storage/Users/currentUser/Documents",
         "/storage/Users/currentUser/Desktop",
@@ -190,20 +204,16 @@
       ]
     }],
     "ohos.permission.INTERNET":[{
-      "sandbox-switch": "ON",
-      "gids": [1097]
+      "sandbox-switch": "ON"
     }],
     "ohos.permission.CUSTOM_SANDBOX":[{
-      "sandbox-switch": "ON",
-      "gids": [1076]
+      "sandbox-switch": "ON"
     }],
     "ohos.permission.EXEC_CLI_TOOL":[{
-      "sandbox-switch": "ON",
-      "gids": [1076]
+      "sandbox-switch": "ON"
     }],
     "ohos.permission.EXEC_PUBLIC_CLI_TOOL":[{
-      "sandbox-switch": "ON",
-      "gids": [1076]
+      "sandbox-switch": "ON"
     }]
   },
   "exec-selinux-types": ["sh_exec"]

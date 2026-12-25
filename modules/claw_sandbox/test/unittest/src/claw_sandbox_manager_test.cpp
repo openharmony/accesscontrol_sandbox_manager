@@ -21,6 +21,7 @@
 #include "sandbox_utils.h"
 #include <sys/mount.h>
 #include <sys/syscall.h>
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
@@ -36,6 +37,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <utility>
+#include <vector>
 #include <cstring>
 #include <securec.h>
 #define private public
@@ -1262,45 +1264,6 @@ HWTEST_F(ClawSandboxManagerTest, SanitizeOverrideEnv006, TestSize.Level0)
 #endif
 }
 
-/**
- * @tc.name: CollectGrantedPermissionGids001
- * @tc.desc: CollectGrantedPermissionGids collects unique non-negative gids for declared permissions
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(ClawSandboxManagerTest, CollectGrantedPermissionGids001, TestSize.Level0)
-{
-    SandboxManager manager;
-    SandboxConfig config;
-    config.uid = 20020026;
-    config.gid = 20020026;
-    config.callerPid = 1000;
-    config.callerTokenId = TEST_HAP_TOKEN_ID;
-    CmdInfo cmdInfo;
-    manager.Initialize(std::move(config), cmdInfo);
-
-    SandboxManager::PermissionConfig grantedConfig;
-    grantedConfig.sandboxSwitch = true;
-    grantedConfig.gids = {1006, 3076, 1006, -1};
-
-    SandboxManager::PermissionConfig deniedConfig;
-    deniedConfig.sandboxSwitch = true;
-    deniedConfig.gids = {2000};
-
-    SandboxManager::PermissionConfig switchOffConfig;
-    switchOffConfig.sandboxSwitch = false;
-    switchOffConfig.gids = {3000};
-
-    manager.templateConfig_.permissions["ohos.permission.GRANTED_GID"] = grantedConfig;
-    manager.templateConfig_.permissions["ohos.permission.DENIED_GID"] = deniedConfig;
-    manager.templateConfig_.permissions["ohos.permission.GRANTED_SWITCH_OFF"] = switchOffConfig;
-
-    std::vector<int> gids = manager.CollectGrantedPermissionGids();
-    ASSERT_EQ(2U, gids.size());
-    EXPECT_EQ(1006, gids[0]);
-    EXPECT_EQ(3076, gids[1]);
-}
-
 // ==================== IsPermissionGranted tests ====================
 
 /**
@@ -2398,7 +2361,7 @@ HWTEST_F(ClawSandboxManagerTest, GenerateSandboxName001, TestSize.Level0)
 
 /**
  * @tc.name: SetGroups001
- * @tc.desc: SetGroups collects granted permission gids and calls setgroups
+ * @tc.desc: SetGroups applies the caller groups and calls setgroups
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -2413,11 +2376,7 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups001, TestSize.Level0)
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
 
-    // Set up a permission with GRANTED name and a gid
-    SandboxManager::PermissionConfig permConfig;
-    permConfig.sandboxSwitch = true;
-    permConfig.gids = {30030033, 40040044};
-    manager.templateConfig_.permissions["ohos.permission.GRANTED_SETGROUPS"] = permConfig;
+    manager.callerGroups_ = {30030033, 40040044};
 
     // SetGroups will call setgroups() which requires root.
     // In UT environment without root, expect SANDBOX_ERR_NS_FAILED.
@@ -2429,7 +2388,7 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups001, TestSize.Level0)
 
 /**
  * @tc.name: SetGroups002
- * @tc.desc: SetGroups with no granted permission gids only uses config gid
+ * @tc.desc: SetGroups with no caller groups only uses config gid
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -2444,8 +2403,6 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups002, TestSize.Level0)
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
 
-    // No permissions configured → CollectGrantedPermissionGids returns empty
-    // Only config.gid (20020026) goes into the gids vector
     int ret = 0;
     ASSERT_TRUE(RunPrivilegedStepInChild([&manager]() { return manager.SetGroups(); }, ret));
     EXPECT_TRUE(ret == SANDBOX_ERR_NS_FAILED || ret == SANDBOX_SUCCESS);
@@ -2453,7 +2410,7 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups002, TestSize.Level0)
 
 /**
  * @tc.name: SetGroups003
- * @tc.desc: SetGroups deduplicates when permission gid matches config gid
+ * @tc.desc: SetGroups deduplicates when a caller group matches config gid
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -2468,11 +2425,7 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups003, TestSize.Level0)
     CmdInfo cmdInfo;
     manager.Initialize(std::move(config), cmdInfo);
 
-    // Permission gid 20020026 is same as config.gid → deduplicated via std::find
-    SandboxManager::PermissionConfig permConfig;
-    permConfig.sandboxSwitch = true;
-    permConfig.gids = {20020026, 30030033};
-    manager.templateConfig_.permissions["ohos.permission.GRANTED_DUP"] = permConfig;
+    manager.callerGroups_ = {20020026, 30030033};
 
     int ret = 0;
     ASSERT_TRUE(RunPrivilegedStepInChild([&manager]() { return manager.SetGroups(); }, ret));
@@ -2538,6 +2491,46 @@ HWTEST_F(ClawSandboxManagerTest, SetGroups004, TestSize.Level0)
         EXPECT_TRUE(ret == -1 || ret == (expectDecGid ? 1 : 0))
             << "type=" << type << " DEC group presence was not as expected";
     }
+}
+
+/**
+ * @tc.name: SetGroups005
+ * @tc.desc: The caller groups end up in the supplementary group list
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxManagerTest, SetGroups005, TestSize.Level0)
+{
+    constexpr gid_t CALLER_GID = 30030033;
+
+    SandboxManager manager;
+    SandboxConfig config;
+    config.type = "cli";
+    config.uid = 20020026;
+    config.gid = 20020026;
+    config.callerPid = 1000;
+    config.callerTokenId = TEST_HAP_TOKEN_ID;
+    CmdInfo cmdInfo;
+    manager.Initialize(std::move(config), cmdInfo);
+
+    manager.callerGroups_ = {CALLER_GID};
+
+    int ret = 0;
+    ASSERT_TRUE(RunPrivilegedStepInChild([&manager, CALLER_GID]() -> int {
+        if (manager.SetGroups() != SANDBOX_SUCCESS) {
+            return -1;
+        }
+        int count = getgroups(0, nullptr);
+        if (count <= 0) {
+            return -1;
+        }
+        std::vector<gid_t> current(static_cast<size_t>(count));
+        if (getgroups(count, current.data()) != count) {
+            return -1;
+        }
+        return std::find(current.begin(), current.end(), CALLER_GID) != current.end() ? 1 : 0;
+    }, ret));
+    EXPECT_TRUE(ret == -1 || ret == 1);
 }
 
 // ==================== SetUidGid tests ====================

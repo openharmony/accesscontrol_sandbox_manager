@@ -428,12 +428,13 @@ HWTEST_F(ClawSandboxDeviceEventTest, ParseEvent005, TestSize.Level0)
     std::string json;
     EXPECT_EQ(ParseStep::DONE, parser.ParseEvent(buf.data(), buf.size(), json));
     EXPECT_EQ("42", GetRootString(json, "event_id"));
-    EXPECT_EQ(0, static_cast<int>(GetRootNumber(json, "val_len")));
+    // valLen only frames the wire record; it is not reported.
+    EXPECT_EQ(-1, static_cast<int>(GetRootNumber(json, "val_len")));
 }
 
 /**
  * @tc.name: ParseEvent006
- * @tc.desc: ParseEvent copies every device event header field into the JSON output
+ * @tc.desc: ParseEvent copies the device event header fields except valLen into the JSON output
  * @tc.type: FUNC
  * @tc.require:
  */
@@ -451,7 +452,7 @@ HWTEST_F(ClawSandboxDeviceEventTest, ParseEvent006, TestSize.Level0)
     EXPECT_EQ(3, static_cast<int>(GetRootNumber(json, "event_type")));
     // The 64 bit event id must survive as a decimal string, not as a double.
     EXPECT_EQ("18446744073709551615", GetRootString(json, "event_id"));
-    EXPECT_EQ(static_cast<int>(payload.size()), static_cast<int>(GetRootNumber(json, "val_len")));
+    EXPECT_EQ(-1, static_cast<int>(GetRootNumber(json, "val_len")));
 }
 
 /**

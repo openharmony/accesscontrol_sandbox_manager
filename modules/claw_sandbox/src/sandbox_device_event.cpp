@@ -303,7 +303,6 @@ static int BuildEventJson(const DeviceEventHeader &header,
     if (cJSON_AddNumberToObject(root, "version", header.version) == nullptr ||
         cJSON_AddNumberToObject(root, "event_class", header.eventClass) == nullptr ||
         cJSON_AddNumberToObject(root, "event_type", header.eventType) == nullptr ||
-        cJSON_AddNumberToObject(root, "val_len", header.valLen) == nullptr ||
         cJSON_AddStringToObject(root, "event_id", eventId.c_str()) == nullptr) {
         cJSON_Delete(root);
         return SANDBOX_ERR_GENERIC;

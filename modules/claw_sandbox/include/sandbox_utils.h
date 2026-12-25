@@ -19,6 +19,9 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include <sys/types.h>
 
 // Only a pointer is passed, so <dirent.h> stays out of every includer.
 struct dirent;
@@ -32,6 +35,9 @@ std::string GetRealPath(const std::string &path);
 // Strict decimal parse: the whole string or nothing, no sign and no leading
 // space. A prefix reading would silently stand for a different number.
 bool ParseDecimalU64(std::string_view text, uint64_t &value);
+
+// Supplementary groups from the "Groups:" line of /proc/<pid>/status.
+bool ParseStatusGroups(const std::string &status, std::vector<gid_t> &groups);
 
 // Whether path resolves to dir itself or to something inside it. Both sides are
 // canonicalised first, so ".." and symlinks cannot be used to step outside.

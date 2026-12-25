@@ -607,18 +607,16 @@ int SandboxManager::ExecuteLateSteps()
         // Set Seccomp (always applied to block setpgid/setsid for process group protection).
         &SandboxManager::SetSeccomp,
 #ifdef CONFIG_SHELL_SANDBOX
+        // Mark root path as sandbox path type (for kernel sandbox isolation).
+        &SandboxManager::SetSandboxPathMark,
+        // Set encaps proc flag (custom sandbox marker for kernel).
+        &SandboxManager::SetEncapsProcFlag,
         // Deliver network + File/Process operation control policy (executer-init).
         &SandboxManager::DeliverExecuterInit,
 #endif
         // Drop capabilities after seccomp; capset() is not blocked in block mode
         // and is expected to be allowlisted in whitelist mode.
         &SandboxManager::DropCapabilities,
-#ifdef CONFIG_SHELL_SANDBOX
-        // Mark root path as sandbox path type (for kernel sandbox isolation).
-        &SandboxManager::SetSandboxPathMark,
-        // Set encaps proc flag (custom sandbox marker for kernel).
-        &SandboxManager::SetEncapsProcFlag,
-#endif
     };
 
     for (auto step : steps) {
@@ -767,31 +765,6 @@ bool SandboxManager::IsPermissionGranted(const std::string &permissionName) cons
     }
     SANDBOX_LOGD("Permission %{public}s is not granted for token %{public}u", permissionName.c_str(), tokenId);
     return false;
-}
-
-std::vector<int> SandboxManager::CollectGrantedPermissionGids() const
-{
-    std::vector<int> permissionGids;
-    for (const auto &permissionItem : templateConfig_.permissions) {
-        const std::string &permissionName = permissionItem.first;
-        const PermissionConfig &permissionConfig = permissionItem.second;
-        if (!permissionConfig.sandboxSwitch || !IsPermissionGranted(permissionName)) {
-            continue;
-        }
-        for (int gid : permissionConfig.gids) {
-            if (gid < 0) {
-                SANDBOX_LOGW("Skip negative permission gid %{public}d for %{public}s",
-                    gid, permissionName.c_str());
-                continue;
-            }
-            if (std::find(permissionGids.begin(), permissionGids.end(), gid) != permissionGids.end()) {
-                continue;
-            }
-            permissionGids.emplace_back(gid);
-        }
-    }
-    SANDBOX_LOGD("Collected granted permission gids, count=%{public}zu", permissionGids.size());
-    return permissionGids;
 }
 
 #ifdef CONFIG_SHELL_SANDBOX
@@ -1238,12 +1211,10 @@ int SandboxManager::SetGroups()
         }
     }
 
-    for (int permissionGid : CollectGrantedPermissionGids()) {
-        gid_t gid = static_cast<gid_t>(permissionGid);
-        if (std::find(gids.begin(), gids.end(), gid) != gids.end()) {
-            continue;
+    for (gid_t gid : callerGroups_) {
+        if (std::find(gids.begin(), gids.end(), gid) == gids.end()) {
+            gids.emplace_back(gid);
         }
-        gids.emplace_back(gid);
     }
     SANDBOX_LOGD("Set supplementary groups, count=%{public}zu", gids.size());
     if (setgroups(gids.size(), gids.data()) == -1) {
@@ -2179,11 +2150,6 @@ int SandboxManager::PrepareWorkdir()
         std::cerr << "Error: workdir does not exist or is not directory: " <<
                   config_.workdir << std::endl;
         SANDBOX_LOGE("workdir does not exist or is not directory: %{public}s", config_.workdir.c_str());
-        return SANDBOX_ERR_PATH_INVALID;
-    }
-    if (access(config_.workdir.c_str(), R_OK | W_OK) < 0) {
-        std::cerr << "Error: workdir is not readable/writable: " << config_.workdir << std::endl;
-        SANDBOX_LOGE("workdir is not readable/writable: %{public}s", config_.workdir.c_str());
         return SANDBOX_ERR_PATH_INVALID;
     }
     if (chdir(config_.workdir.c_str()) < 0) {

@@ -142,6 +142,62 @@ std::string WritableDir()
 } // namespace
 
 /**
+ * @tc.name: ParseStatusGroups_001
+ * @tc.desc: The Groups line of a status file parses in order, trailing space included
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxUtilsTest, ParseStatusGroups_001, TestSize.Level0)
+{
+    const std::string status = "Name:\tsh\nUid:\t20020026\t20020026\t20020026\t20020026\n"
+        "FDSize:\t64\nGroups:\t1006 1097 3009 20020026 \nNStgid:\t1234\n";
+    std::vector<gid_t> groups;
+    ASSERT_TRUE(ParseStatusGroups(status, groups));
+    EXPECT_EQ((std::vector<gid_t>{1006, 1097, 3009, 20020026}), groups);
+}
+
+/**
+ * @tc.name: ParseStatusGroups_002
+ * @tc.desc: An empty Groups line is a valid empty list, also as the last line
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxUtilsTest, ParseStatusGroups_002, TestSize.Level0)
+{
+    std::vector<gid_t> groups = {1};
+    ASSERT_TRUE(ParseStatusGroups("Name:\tsh\nGroups:\t\nNStgid:\t1\n", groups));
+    EXPECT_TRUE(groups.empty());
+
+    groups = {1};
+    ASSERT_TRUE(ParseStatusGroups("Name:\tsh\nGroups:", groups));
+    EXPECT_TRUE(groups.empty());
+}
+
+/**
+ * @tc.name: ParseStatusGroups_003
+ * @tc.desc: A missing Groups line or a malformed entry fails and leaves the output alone
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(ClawSandboxUtilsTest, ParseStatusGroups_003, TestSize.Level0)
+{
+    const std::vector<std::string> cases = {
+        "",
+        "Name:\tsh\nUid:\t0\t0\t0\t0\n",
+        "Groups:\t1006 abc\n",
+        "Groups:\t-1\n",
+        "Groups:\t1006,1097\n",
+        "Groups:\t4294967295\n",
+        "Groups:\t99999999999\n",
+    };
+    for (const auto &status : cases) {
+        std::vector<gid_t> groups = {7};
+        EXPECT_FALSE(ParseStatusGroups(status, groups)) << status;
+        EXPECT_EQ((std::vector<gid_t>{7}), groups) << status;
+    }
+}
+
+/**
  * @tc.name: ParseDecimalU64_001
  * @tc.desc: A run of digits and nothing else parses, including the largest value
  *           a uint64_t holds

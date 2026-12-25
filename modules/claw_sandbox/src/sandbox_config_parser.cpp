@@ -299,24 +299,6 @@ void SandboxManager::ParsePermissionSwitch(cJSON *obj, PermissionConfig &pc, boo
     }
 }
 
-void SandboxManager::ParsePermissionGids(cJSON *obj, PermissionConfig &pc)
-{
-    if (!cJSON_IsObject(obj)) {
-        return;
-    }
-
-    cJSON *gids = cJSON_GetObjectItem(obj, "gids");
-    if (cJSON_IsArray(gids)) {
-        int gidSize = cJSON_GetArraySize(gids);
-        for (int j = 0; j < gidSize; j++) {
-            cJSON *gidItem = cJSON_GetArrayItem(gids, j);
-            if (cJSON_IsNumber(gidItem)) {
-                pc.gids.push_back(gidItem->valueint);
-            }
-        }
-    }
-}
-
 int SandboxManager::ParsePermissionJson(cJSON *root)
 {
     if (!cJSON_IsObject(root)) {
@@ -429,7 +411,6 @@ int SandboxManager::ParseSinglePermissionConfig(cJSON *obj, const std::string &p
 
     PermissionConfig pc;
     ParsePermissionSwitch(obj, pc, defaultSwitch);
-    ParsePermissionGids(obj, pc);
     ParsePermissionDecPaths(obj, pc);
     templateConfig_.permissions[permName] = pc;
     return SANDBOX_SUCCESS;
